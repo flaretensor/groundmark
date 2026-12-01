@@ -23,11 +23,8 @@ SUBTITLE = (
 HEADER_HELP = (
     "Groundmark searches the live web with Tavily. Nemotron-3.5-Super-VL on Nebius Token "
     "Factory plans the searches, writes the answer and checks it. Answers are in English.\n\n"
-    "The answer is split into short claims. Each claim is checked against every source read "
-    "for the answer. A source supports or contradicts a claim only if the checker quotes it "
-    "and the quote is found in the source text. Only supported claims appear in the answer.\n\n"
-    "The same model writes and checks the claims, so a verdict is its judgment plus a quote "
-    "match, not proof. Open the source before you rely on a figure."
+    "Groundmark checks each claim against passages from fetched pages. Open a claim to see "
+    "the passages and the checker's judgment. Only supported claims appear in the answer."
 )
 PLACEHOLDER = "Ask a question about anything on the web"
 EMPTY = "Enter a question first."
@@ -72,7 +69,10 @@ QUOTES = {
     "missing": "",
     "not_applicable": "",
 }
-SCOPE = {"snippet": "Checked against the search snippet", "page": "Checked against the full page"}
+SCOPE = {
+    "snippet": "Checked against the search snippet",
+    "page": "Checked against passages from the fetched page",
+}
 STOPS = {
     "sufficient": "the sources covered the question",
     "max_rounds": "it reached the two-round search limit",
@@ -286,6 +286,12 @@ def _render_claim(
             if number:
                 st.divider()
             chip = _chip(pair.source_id, sources, numbers)
+            if pair.execution_status != "ok":
+                st.markdown(f"{chip} **Verification incomplete**")
+                st.caption(_escape(pair.execution_status.replace("_", " ")))
+                if pair.reason:
+                    st.markdown(_escape(_plain(pair.reason, numbers)))
+                continue
             st.markdown(f"{chip} **{VERDICT[pair.verdict]}**")
             lowered = pair.quote_match == "missing" and pair.raw_verdict != pair.verdict
             if pair.evidence_quote and not lowered:
@@ -349,11 +355,7 @@ def _render_result(result: ResearchResult) -> None:
         st.subheader(
             "Claims",
             anchor=False,
-            help=(
-                "Open a claim to see how each source was judged: the verdict, the quote the "
-                "checker relied on and its reason. Not Enough Evidence means the retrieved text "
-                "doesn't establish the claim, not that the claim is false."
-            ),
+            help=("Open a claim to see its evidence passages, verification result and reason."),
         )
         for index, row in enumerate(result.claims):
             _render_claim(f"claim_{trace.run_id}_{index}", row, sources, numbers)

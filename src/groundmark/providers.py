@@ -107,6 +107,8 @@ class SearchClient(Protocol):
         self, query: str, timeout: float, *, exclude_domains: tuple[str, ...] = ()
     ) -> SearchResponse: ...
 
+
+class ExtractionClient(Protocol):
     def extract(self, urls: list[str], timeout: float) -> ExtractionResponse: ...
 
 
@@ -226,7 +228,7 @@ class TavilySearchClient:
     def extract(self, urls: list[str], timeout: float) -> ExtractionResponse:
         try:
             data = self.client.extract(
-                urls, extract_depth="basic", include_usage=True, format="text", timeout=timeout
+                urls, extract_depth="basic", include_usage=True, format="markdown", timeout=timeout
             )
         except (TavilyTimeout, requests.Timeout):
             raise ProviderFailure("tavily", "timeout") from None

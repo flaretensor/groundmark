@@ -90,7 +90,7 @@ def _synthesis(group):
 
 class SourceAwareLLM(ScriptedLLM):
     def complete(self, request):
-        if request.schema is not PairJudgments:
+        if not issubclass(request.schema, PairJudgments):
             return super().complete(request)
         self.requests.append(request)
         return Completion(
@@ -100,7 +100,7 @@ class SourceAwareLLM(ScriptedLLM):
                         {
                             "claim_id": "C1",
                             "verdict": "supports",
-                            "evidence_quote": "Year 2024",
+                            "evidence_refs": ["U1"],
                             "reason": "The source gives a year.",
                         }
                     ]
@@ -158,7 +158,7 @@ def test_one_trajectory_four_arms_flagging_judge_and_report(settings, tmp_path):
     assert result["arms"]["C"]["counts"]["judge_not_attempted"] == 1
     assert result["arms"]["B"]["rates"]["abstain"] == 1
     assert result["seal_0"]["questions"] == 1
-    assert result["tavily_credits_charged_or_reserved"] == 2
+    assert result["tavily_credits_charged_or_reserved"] == 3
 
 
 def test_one_search_reuses_synthesis_and_flags_without_dropping(settings, tmp_path):
@@ -173,7 +173,9 @@ def test_one_search_reuses_synthesis_and_flags_without_dropping(settings, tmp_pa
     run_stage("smoke", [Question("simpleqa", "1", "When?", "2024")], runner, ledger, root=root)
     row = _read_one(root / "smoke")
     assert row["arms"]["A"] == row["arms"]["C"] | {"evidence_scope": "first_search"}
-    assert row["arms"]["B"] == row["arms"]["D"] | {"evidence_scope": "first_search"}
+    assert row["arms"]["B"] == row["arms"]["D"] | {
+        "evidence_scope": "first_search_with_verification_fetch"
+    }
     assert row["arms"]["A"]["answer"] == "only answer"
     assert row["arms"]["A"]["flagged_sources"][0]["flags"] == ["SimpleQA"]
     assert [r.schema.__name__ for r in llm.requests] == ["Action", "Action", "Synthesis"]
@@ -181,7 +183,7 @@ def test_one_search_reuses_synthesis_and_flags_without_dropping(settings, tmp_pa
 
 
 @pytest.mark.parametrize("later_search", [False, True])
-def test_first_search_arms_never_read_extracted_or_later_evidence(settings, tmp_path, later_search):
+def test_first_search_synthesis_reads_only_first_snippets(settings, tmp_path, later_search):
     actions = [decision(query="year"), decision("extract", source_ids=["S1"])]
     responses = [snippet(title="First title", content="The opening is planned.")]
     if later_search:
@@ -210,17 +212,17 @@ def test_first_search_arms_never_read_extracted_or_later_evidence(settings, tmp_
     arms = _read_one(tmp_path / "smoke")["arms"]
     assert [arms[name]["evidence_scope"] for name in ARMS] == [
         "first_search",
-        "first_search",
+        "first_search_with_verification_fetch",
         "full_trajectory",
         "full_trajectory",
     ]
     assert [arms[name]["answer"] for name in ARMS] == [
         "first answer",
-        "",
+        "Year 2024 [S1]",
         "full answer",
         "Year 2024 [S1]",
     ]
-    assert [bool(arms[name]["flagged_sources"]) for name in ARMS] == [False, False, True, True]
+    assert [bool(arms[name]["flagged_sources"]) for name in ARMS] == [False, True, True, True]
     full, first = [
         request.prompt for request in llm.requests if request.schema.__name__ == "Synthesis"
     ]

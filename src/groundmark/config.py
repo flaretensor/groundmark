@@ -41,7 +41,15 @@ class Settings(BaseSettings):
     artifacts_dir: Path = Path(".artifacts")
     use_cache: bool = False
     exclude_domains: tuple[str, ...] = ()
-    require_quote: bool = True
+    require_evidence_refs: bool = Field(
+        True,
+        validation_alias=AliasChoices(
+            "require_evidence_refs",
+            "GROUNDMARK_REQUIRE_EVIDENCE_REFS",
+            "require_quote",
+            "GROUNDMARK_REQUIRE_QUOTE",
+        ),
+    )
     reranker: Literal["cross-encoder", "none"] = "none"
     api_url: str = ""
     otlp_endpoint: str = Field("", validation_alias="OTEL_EXPORTER_OTLP_ENDPOINT")

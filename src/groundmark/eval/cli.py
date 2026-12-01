@@ -116,11 +116,11 @@ def _evaluate(args) -> None:
                 settings.model != MODEL
                 or settings.resolved_checker_model != MODEL
                 or settings.checker != "nebius"
-                or not settings.require_quote
+                or not settings.require_evidence_refs
                 or settings.judge_model != JUDGE_MODEL
             ):
                 raise ValueError(
-                    "Smoke requires the default hosted models and a quote-gated checker"
+                    "Smoke requires the default hosted models and evidence-reference validation"
                 )
         try:
             runner = live_runner(settings, ledger)

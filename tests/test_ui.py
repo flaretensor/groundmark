@@ -82,7 +82,7 @@ def test_screen_renders_claims_sources_and_trace(monkeypatch, outcome):
     assert any(row.startswith("1 of 1 claim supported · ") for row in captions)
     assert not any("Tavily" in row or "$" in row for row in captions)
     assert not any("S1" in row.value or "S2" in row.value for row in app.markdown)
-    assert any(row.value == "> opened in 2024" for row in app.markdown)
+    assert any(row.value == "> The plant opened in 2024." for row in app.markdown)
     assert not app.json
     assert any(row.value == "1 search round · stopped because it finished" for row in app.markdown)
     assert any(

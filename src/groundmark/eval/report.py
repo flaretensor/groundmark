@@ -117,7 +117,14 @@ def summarize(rows: list[dict]) -> dict:
         answered = total - counts["abstain"]
         graded = answered - counts["ungraded"]
         accuracy = counts["correct"] / answered if answered and answered == graded else None
+        pairs = [pair for arm in arms for pair in arm.get("pair_receipts", [])]
         by_arm[name] = {
+            "pair_execution_counts": dict(Counter(pair["execution_status"] for pair in pairs)),
+            "pair_verdict_counts": dict(
+                Counter(
+                    pair["accepted_verdict"] for pair in pairs if pair["execution_status"] == "ok"
+                )
+            ),
             "counts": counts,
             "rates": {key: count / total if total else None for key, count in counts.items()},
             "accuracy_among_answered": accuracy,
@@ -234,6 +241,9 @@ def log_mlflow(summary: dict, root: Path, uri: str) -> None:
         ):
             client.log_metric(run_id, key, summary[key])
         for arm, result in summary["arms"].items():
+            for metric in ("pair_execution_counts", "pair_verdict_counts"):
+                for key, count in result[metric].items():
+                    client.log_metric(run_id, f"{arm}.{metric}.{key}", count)
             for key, numerator in result["rates"].items():
                 if numerator is not None:
                     client.log_metric(run_id, f"{arm}.{key}_rate", numerator)

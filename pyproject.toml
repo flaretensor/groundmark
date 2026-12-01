@@ -10,6 +10,7 @@ requires-python = ">=3.13,<3.14"
 license = "MIT"
 dependencies = [
     "langgraph>=1",
+    "markdown-it-py==4.3.0",
     "langgraph-checkpoint-sqlite>=3",
     "langgraph-checkpoint-postgres>=3",
     "psycopg[binary]>=3.2",

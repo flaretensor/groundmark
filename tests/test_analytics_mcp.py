@@ -18,7 +18,8 @@ def test_parquet_append_is_idempotent_and_report_has_real_aggregates(tmp_path, o
     second.trace.total_latency_ms = 300
     second.trace.tavily_credits = 2
     second.claims[0].status = "not_enough_evidence"
-    second.claims[0].pairs[0].quote_match = "missing"
+    second.claims[0].pairs[0].execution_status = "evidence_unavailable"
+    second.claims[0].pairs[0].accepted_verdict = None
     second.insufficient_evidence = True
     append_result(tmp_path, first)
     append_result(tmp_path, first)
@@ -27,8 +28,15 @@ def test_parquet_append_is_idempotent_and_report_has_real_aggregates(tmp_path, o
     assert summary["run_count"] == 2
     assert summary["latency_p50_ms"] == 200
     assert summary["latency_p95_ms"] == pytest.approx(290)
-    assert summary["tavily_credits"] == 3
-    assert summary["quote_verification_rate"] == 0.5
+    assert summary["tavily_credits"] == 4
+    assert summary["quote_verification_rate"] is None
+    assert summary["pair_execution_counts"] == [
+        {"arm": None, "execution_status": "evidence_unavailable", "count": 1},
+        {"arm": None, "execution_status": "ok", "count": 1},
+    ]
+    assert summary["pair_verdict_counts"] == [
+        {"arm": None, "accepted_verdict": "supports", "count": 1},
+    ]
     assert summary["claim_statuses"] == [
         {"status": "not_enough_evidence", "count": 1},
         {"status": "supported", "count": 1},
@@ -67,7 +75,7 @@ def test_mcp_in_memory_tool_listing_and_invocation(outcome):
             assert content["conflicts"] == [outcome.conflicts[0].model_dump(mode="json")]
             assert content["missing_information"] == outcome.missing_information
             assert content["sources"][0]["url"] == "https://example.org/"
-            assert content["cost"]["tavily_credits"] == 1
+            assert content["cost"]["tavily_credits"] == 2
 
     anyio.run(call)
 
@@ -92,8 +100,38 @@ def test_eval_grade_records_and_receipts_are_private(settings, outcome):
     )
     assert json.loads(run["action_trajectory"])[0]["query"] == "plant opening"
     assert claim["claim_text"] == outcome.claims[0].claim.text
-    assert claim["pair_verdicts"][0]["evidence_quote"] == "opened in 2024"
+    (pair,) = claim["pair_verdicts"]
+    assert pair["evidence_refs"] == pair["exposed_unit_ids"] == ["U1"]
+    assert pair["accepted_verdict"] == "supports"
+    assert pair["revision_sha256"] == run["sources"][0]["revision_sha256"]
+    (unit,) = pq.read_table(path / "units.parquet").to_pylist()
+    assert unit["revision_sha256"] == pair["revision_sha256"]
+    assert unit["unit_id"] == "U1" and unit["start"] == 0
+    assert "content" not in unit and "evidence_quote" not in pair
+    assert outcome.trace.pair_receipts[0]["evidence_refs"] == ["U1"]
     receipts = json.loads((path / run["raw_tavily_artifact"]).read_bytes())
     assert receipts[0]["operation"] == "search"
     assert receipts[0]["response"]["results"][0]["url"] == outcome.sources[0].url
     assert {stat.S_IMODE(file.stat().st_mode) for file in path.iterdir()} == {0o600}
+
+
+def test_report_combines_old_quote_and_indexed_pair_receipts(tmp_path, outcome):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    append_result(tmp_path, outcome)
+    new = tmp_path / outcome.trace.run_id
+    old = tmp_path / str(uuid4())
+    old.mkdir()
+    run = pq.read_table(new / "run.parquet").drop(["sources"])
+    pq.write_table(run, old / "run.parquet")
+    claim = pq.read_table(new / "claims.parquet").drop(["verification_status", "pair_verdicts"])
+    claim = claim.set_column(2, "status", pa.array(["contradicted"]))
+    claim = claim.set_column(3, "quote_verified", pa.array([1], type=pa.int32()))
+    claim = claim.set_column(4, "quote_attempted", pa.array([1], type=pa.int32()))
+    pq.write_table(claim, old / "claims.parquet")
+    summary = report(tmp_path)
+    assert summary["run_count"] == 2
+    assert summary["quote_verification_rate"] == 1
+    assert {row["status"] for row in summary["claim_statuses"]} == {"supported", "refuted"}
+    assert summary["pair_execution_counts"] == [{"arm": None, "execution_status": "ok", "count": 1}]

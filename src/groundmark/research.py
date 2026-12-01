@@ -7,7 +7,7 @@ import httpx
 from langsmith import tracing_context
 from pydantic import BaseModel, Field
 
-from groundmark.analytics import append_result, provenance
+from groundmark.analytics import append_result, pair_receipt, provenance
 from groundmark.budget import BudgetRefused, SpendLedger, usd_amount
 from groundmark.checkpoints import build_checkpointer
 from groundmark.config import Credentials, Settings
@@ -15,9 +15,11 @@ from groundmark.evidence import extract_evidence
 from groundmark.graph import GraphContext, State, build_graph, finalize
 from groundmark.local_verifier import LocalNLIVerifier
 from groundmark.models import Progress, ResearchResult
+from groundmark.page_fetcher import PageFetcher
 from groundmark.providers import Embedder, LLMClient, NebiusClient, SearchClient, TavilySearchClient
 from groundmark.runtime import Calls
 from groundmark.sources import clean_text
+from groundmark.tavily_pages import TavilyPageFetcher
 from groundmark.telemetry import RunTelemetry, mlflow_headers
 from groundmark.verification import NebiusVerifier, Verifier
 
@@ -50,6 +52,7 @@ class ResearchRunner:
         embedder: Embedder | None = None,
         verifier_factory: Callable[[Calls], Verifier] | None = None,
         extract_node=extract_evidence,
+        page_fetcher: PageFetcher | None = None,
         ledger: SpendLedger | None = None,
     ):
         self.settings = settings or Settings()
@@ -61,6 +64,7 @@ class ResearchRunner:
             LocalNLIVerifier if self.settings.checker == "local-nli" else NebiusVerifier
         )
         self.extract_node = extract_node
+        self.page_fetcher = page_fetcher
         self.ledger = ledger
 
     def run(
@@ -71,7 +75,7 @@ class ResearchRunner:
         *,
         eval_question_id: str | None = None,
         eval_arm: str | None = None,
-        eval_hook: Callable[[State, GraphContext], None] | None = None,
+        eval_hook: Callable[[State, GraphContext], dict[str, list[dict]] | None] | None = None,
     ) -> ResearchResult:
         if len(question) > 500 or not question.strip():
             raise ResearchFailure("invalid_question")
@@ -132,15 +136,17 @@ class ResearchRunner:
             embedder=self.embedder or nebius,
             progress=progress,
         )
+        use_cache = settings.use_cache if options.use_cache is None else options.use_cache
         context = GraphContext(
             calls,
             self.verifier_factory(calls),
             min(options.max_rounds or settings.max_searches, settings.max_searches),
-            settings.use_cache if options.use_cache is None else options.use_cache,
+            use_cache,
             today=datetime.now(UTC).date().isoformat(),
+            page_fetcher=self.page_fetcher or TavilyPageFetcher(calls, use_cache=use_cache),
         )
         try:
-            result = self._run_graph(question, context, live, eval_hook)
+            result, additional_pairs = self._run_graph(question, context, live, eval_hook)
             if otlp_note:
                 result.trace.notes.append(otlp_note)
             try:
@@ -150,6 +156,8 @@ class ResearchRunner:
                     eval_question_id,
                     eval_arm,
                     options.model_dump(mode="json"),
+                    list(context.revisions.values()),
+                    additional_pairs,
                 )
                 append_result(settings.artifacts_dir / "runs", result, metadata)
             except OSError:
@@ -167,8 +175,9 @@ class ResearchRunner:
         question: str,
         context: GraphContext,
         live: bool,
-        eval_hook: Callable[[State, GraphContext], None] | None = None,
-    ) -> ResearchResult:
+        eval_hook: Callable[[State, GraphContext], dict[str, list[dict]] | None] | None = None,
+    ) -> tuple[ResearchResult, dict[str, list[dict]]]:
+        additional_pairs = {}
         calls = context.calls
         telemetry = calls.telemetry
         config = {
@@ -201,15 +210,23 @@ class ResearchRunner:
                         raise ResearchFailure("incomplete")
                     persisted = True
                 root.set_attribute("groundmark.stop_reason", result["trace"]["stop_reason"])
+                for field in ("pair_verdict_counts", "execution_status_counts"):
+                    for key, count in result["trace"][field].items():
+                        root.set_attribute(f"groundmark.{field}.{key}", count)
                 if eval_hook:
                     state = graph.get_state(config).values if persisted else {"question": question}
-                    eval_hook({**state, "result": result}, context)
+                    additional_pairs = eval_hook({**state, "result": result}, context) or {}
             elapsed, spans = telemetry.collect()
             result["trace"].update(
+                pair_receipts=[
+                    pair_receipt(pair)
+                    for claim in ResearchResult.model_validate(result).claims
+                    for pair in claim.pairs
+                ],
                 total_latency_ms=elapsed,
                 stage_latency_ms=context.stage_latency_ms,
                 spans=[span.model_dump(mode="json") for span in spans],
             )
             if persisted:
                 graph.update_state(config, {"result": result}, as_node="finalize")
-        return ResearchResult.model_validate(result)
+        return ResearchResult.model_validate(result), additional_pairs

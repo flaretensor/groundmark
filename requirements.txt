@@ -126,10 +126,14 @@ langsmith==0.15.0
     # via
     #   groundmark
     #   langchain-core
+markdown-it-py==4.3.0
+    # via groundmark
 markupsafe==3.0.4
     # via jinja2
 mcp==1.30.0
     # via groundmark
+mdurl==0.1.2
+    # via markdown-it-py
 narwhals==2.29.0
     # via altair
 numpy==2.5.5

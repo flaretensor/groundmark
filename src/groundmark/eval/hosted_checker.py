@@ -10,8 +10,9 @@ from pathlib import Path
 from groundmark.budget import Amount, SpendLedger
 from groundmark.config import Credentials, Settings
 from groundmark.eval.checkers import druid_dev, write_predictions
+from groundmark.eval.legacy_quote import SYSTEM, LegacyQuoteVerifier, PairJudgments
 from groundmark.eval.runner import COMBINED, ROOT, stage_lock
-from groundmark.models import Claim, PairJudgments, Source, TokenUsage
+from groundmark.models import Claim, Source, TokenUsage
 from groundmark.nli import NLI_LABELS
 from groundmark.pricing import MODEL, NANOS_PER_DOLLAR, PRICES
 from groundmark.providers import (
@@ -24,7 +25,6 @@ from groundmark.providers import (
 from groundmark.runtime import Calls
 from groundmark.sources import private_json
 from groundmark.telemetry import RunTelemetry
-from groundmark.verification import SYSTEM, NebiusVerifier
 
 STAGE = "druid-hosted-dev"
 EXPERIMENT = "groundmark-hosted-verifier-druid-dev"
@@ -107,9 +107,9 @@ def evaluate_pair(
             llm=cache,
             search_client=None,
         )
-        pair = NebiusVerifier(calls).verify_source([claim], source, text, question="", today=today)[
-            0
-        ]
+        pair = LegacyQuoteVerifier(calls).verify_source(
+            [claim], source, text, question="", today=today
+        )[0]
         errors = [error.model_dump(exclude_none=True) for error in calls.errors]
         attempts = cache.response["attempts"]
         valid = False
@@ -307,7 +307,6 @@ def run_hosted(local_receipts: list[Path], mlflow_uri: str) -> dict:
         NEBIUS_MODEL=MODEL,
         checker_model=MODEL,
         checker="nebius",
-        require_quote=True,
         thinking_on_timeout=90,
     )
     ledger = SpendLedger(

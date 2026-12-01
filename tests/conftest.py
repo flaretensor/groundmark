@@ -52,7 +52,15 @@ class ScriptedSearch:
     def __init__(self, *responses, extraction=None):
         self.responses = list(responses)
         self.requests = []
-        self.extraction = extraction or ExtractionResponse([], [])
+        self.extraction = extraction
+        self.extract_requests = []
+        self.pages = {
+            item["url"]: item["content"]
+            for response in responses
+            if isinstance(response, list)
+            for item in response
+            if "content" in item
+        }
 
     def search(self, query, timeout):
         self.requests.append(query)
@@ -62,7 +70,13 @@ class ScriptedSearch:
         return SearchResponse(value, 1)
 
     def extract(self, urls, timeout):
-        return self.extraction
+        self.extract_requests.append(urls)
+        if self.extraction is not None:
+            return self.extraction
+        return ExtractionResponse(
+            [{"url": url, "raw_content": self.pages[url]} for url in urls if url in self.pages],
+            [],
+        )
 
 
 @pytest.fixture
@@ -98,7 +112,7 @@ def outcome(settings):
                     {
                         "claim_id": "C1",
                         "verdict": "supports",
-                        "evidence_quote": "opened in 2024",
+                        "evidence_refs": ["U1"],
                         "reason": "The source gives the year.",
                     }
                 ]

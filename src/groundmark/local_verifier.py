@@ -3,11 +3,17 @@ from functools import lru_cache
 from pathlib import Path
 from threading import Lock
 
-from groundmark.models import Claim, EvidenceScope, PairJudgment, PairVerification, Source
+from groundmark.evidence_units import render_units_with_offsets
+from groundmark.models import Claim, PairJudgment, PairVerification, Source
 from groundmark.nli import NLI_LABELS, NLI_MODELS, NLIModel
 from groundmark.providers import ProviderFailure
 from groundmark.runtime import Calls
-from groundmark.verification import checked_pair
+from groundmark.verification import (
+    VerificationEvidence,
+    checked_pair,
+    failed_pair,
+    unavailable_pairs,
+)
 
 _MODEL_LOCK = Lock()
 
@@ -36,14 +42,14 @@ def _load(model: str, cache: Path) -> NLIModel:
     )
 
 
-def exact_spans(text: str) -> list[str]:
+def source_spans(text: str) -> list[tuple[int, int]]:
     spans = []
     start = 0
+    # PROVISIONAL: inherited local span scoring width 300 and stride 240, unjustified, debt.
     while start < len(text):
         end = min(start + 300, len(text))
-        span = text[start:end].strip()
-        if span:
-            spans.append(span)
+        if text[start:end].strip():
+            spans.append((start, end))
         if end == len(text):
             break
         start += 240
@@ -56,39 +62,43 @@ class LocalNLIVerifier:
         self.scorer = scorer
 
     def verify(
-        self, claims: list[Claim], sources: list[Source], question: str, today: str
+        self,
+        claims: list[Claim],
+        sources: list[Source],
+        question: str,
+        today: str,
+        *,
+        evidence: dict[str, VerificationEvidence],
     ) -> list[PairVerification]:
         return [
             pair
             for source in sources
-            for pair in self.verify_source(
-                claims,
-                source,
-                source.evidence_text(),
-                scope=source.evidence_scope,
-                preview=source.page_parts[0] if source.page_parts else "",
-            )
-            if pair.cited or pair.verdict != "not_enough_info"
+            for pair in self.verify_source(claims, source, evidence.get(source.source_id))
         ]
 
     def verify_source(
         self,
         claims: list[Claim],
         source: Source,
-        text: str,
-        *,
-        scope: EvidenceScope = "snippet",
-        full_text: str | None = None,
-        preview: str = "",
-        question: str = "",
-        today: str = "",
+        evidence: VerificationEvidence | None,
     ) -> list[PairVerification]:
         if not claims:
             return []
-        evidence = full_text if full_text is not None else text
-        parts = [source.content, *source.page_parts] if source.page_parts else [text]
-        spans = [span for part in parts for span in exact_spans(part) if span in evidence]
-        judgments = []
+        if (
+            not evidence
+            or evidence.failure_status
+            or not evidence.revision
+            or not evidence.selected()
+        ):
+            return unavailable_pairs(claims, source, evidence)
+        revision = evidence.revision
+        if revision.source_id != source.source_id:
+            return unavailable_pairs(claims, source, None)
+        shown = evidence.selected()
+        text, offsets = render_units_with_offsets(shown, revision, include_ids=False)
+        spans = source_spans(text)
+        passages = [text[a:b] for a, b in spans]
+        pairs = []
         try:
             with _MODEL_LOCK:
                 scorer = self.scorer or _load(
@@ -99,39 +109,34 @@ class LocalNLIVerifier:
                 probabilities, _ = scorer.score([text] * len(claims), [c.text for c in claims])
                 for claim, row in zip(claims, probabilities, strict=True):
                     label = max(range(len(NLI_LABELS)), key=row.__getitem__)
-                    quote = ""
-                    if label != 2 and spans:
-                        local, _ = scorer.score(spans, [claim.text] * len(spans))
-                        index = max(range(len(local)), key=lambda index: local[index][label])
-                        quote = spans[index]
-                    judgments.append(
-                        PairJudgment(
-                            claim_id=claim.claim_id,
-                            verdict=NLI_LABELS[label],
-                            evidence_quote=quote,
-                            reason="",
+                    refs = []
+                    if NLI_LABELS[label] != "not_enough_info" and spans:
+                        local, _ = scorer.score(passages, [claim.text] * len(spans))
+                        best = max(range(len(local)), key=lambda i: local[i][label])
+                        start, end = spans[best]
+                        # span/verdict alignment not validated
+                        refs = [unit.unit_id for unit, a, b in offsets if a < end and start < b]
+                    judgment = PairJudgment(
+                        claim_id=claim.claim_id,
+                        verdict=NLI_LABELS[label],
+                        evidence_refs=refs,
+                        reason="Local NLI classification.",
+                    )
+                    pairs.append(
+                        checked_pair(
+                            judgment,
+                            claim,
+                            source,
+                            evidence,
+                            require_evidence_refs=self.calls.settings.require_evidence_refs,
                         )
                     )
         except (ImportError, LookupError, OSError, RuntimeError, ValueError):
             self.calls.error("verify", ProviderFailure("local-nli", "model_unavailable"))
-            judgments = [
-                PairJudgment(
-                    claim_id=claim.claim_id,
-                    verdict="not_enough_info",
-                    evidence_quote="",
-                    reason="Verification could not complete for this pair.",
+            return [
+                failed_pair(
+                    claim, source, evidence, "provider_error", "Local verifier unavailable."
                 )
                 for claim in claims
             ]
-        return [
-            checked_pair(
-                judgment,
-                source,
-                evidence,
-                scope,
-                preview,
-                supplied_text=text,
-                require_quote=self.calls.settings.require_quote,
-            ).model_copy(update={"cited": source.source_id in claim.source_ids})
-            for judgment, claim in zip(judgments, claims, strict=True)
-        ]
+        return pairs

@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from threading import Lock
 from time import sleep
-from typing import TypeVar
+from typing import TypeVar, cast
 
 from opentelemetry.trace import Status, StatusCode
 from pydantic import BaseModel, ValidationError
@@ -16,6 +16,7 @@ from groundmark.pricing import EMBEDDING_MODEL, PRICES
 from groundmark.providers import (
     CompletionRequest,
     Embedder,
+    ExtractionClient,
     ExtractionResponse,
     LLMClient,
     ProviderFailure,
@@ -275,13 +276,15 @@ class Calls:
             "extract",
             "tavily",
             Amount(credits=(len(urls) + 4) // 5),
-            lambda: self.search_client.extract(urls, self.settings.extract_timeout),
+            lambda: cast(ExtractionClient, self.search_client).extract(
+                urls, self.settings.extract_timeout
+            ),
             usage_of,
         )
 
         self._tavily_receipt(
             "extract",
-            {"urls": urls},
+            {"urls": urls, "extract_depth": "basic", "format": "markdown"},
             response.raw
             or {
                 "results": response.pages,

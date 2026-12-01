@@ -3,21 +3,14 @@ from functools import partial
 
 from conftest import ScriptedLLM, ScriptedSearch, decision, snippet
 
-from groundmark.evidence import chunk_page, extract_evidence
+from groundmark.evidence import extract_evidence
 from groundmark.models import TokenUsage
 from groundmark.providers import EmbeddingResponse, ExtractionResponse
 from groundmark.research import Options, ResearchRunner
 
 
-def test_source_exact_chunks_with_offsets():
-    text = "a" * 1200 + "β" * 1200
-    chunks = chunk_page(text)
-    assert [(item.start, item.end) for item in chunks] == [(0, 1200), (1000, 2200), (2000, 2400)]
-    assert all(item.text == text[item.start : item.end] for item in chunks)
-
-
 def test_model_selects_extraction_before_writing_and_checking(settings):
-    content = "A plant was planned." + "x" * 1800 + " The plant opened in 2024."
+    content = "A plant was planned.\n\n" + "x" * 1800 + "\n\nThe plant opened in 2024.\n\n"
     beyond_cap = "Text past the page limit."
     content = content.ljust(200_000, "x") + beyond_cap
     llm = ScriptedLLM(
@@ -41,7 +34,7 @@ def test_model_selects_extraction_before_writing_and_checking(settings):
                         "claim_id": "C1",
                         "verdict": "supports",
                         "reason": "Gives the date.",
-                        "evidence_quote": "The plant opened in 2024.",
+                        "evidence_refs": ["U3"],
                     }
                 ]
             },
@@ -64,7 +57,7 @@ def test_model_selects_extraction_before_writing_and_checking(settings):
 
     class Reranker:
         def score(self, claim, chunks):
-            assert claim == "When?"
+            assert claim in {"When?", "The plant opened in 2024."}
             return [float("2024" in chunk.text) for chunk in chunks]
 
     result = ResearchRunner(
@@ -88,11 +81,104 @@ def test_model_selects_extraction_before_writing_and_checking(settings):
         "PairJudgments",
     ]
     assert "The plant opened in 2024." in llm.requests[-2].prompt
-    assert len(result.claims[0].pairs[0].evidence_preview) <= 600
+    assert result.claims[0].pairs[0].evidence_quote == "The plant opened in 2024."
+    assert search.extract_requests == [["https://example.org/"]]
     assert content not in result.model_dump_json()
-    (snapshot,) = (settings.cache_dir / "extract").glob("*.json")
-    assert json.loads(snapshot.read_text())["text"] == content[:200_000]
+    (snapshot,) = (settings.cache_dir / "extract" / "revisions").glob("*.json")
+    assert json.loads(snapshot.read_text()) == content[:200_000]
     assert "S1: page truncated to 200000 characters" in result.trace.notes
     assert result.trace.tavily_credits == 2
     date_line = llm.requests[0].prompt.splitlines()[0]
     assert llm.requests[-1].prompt.startswith(f"{date_line}\nQuestion: When?\nClaims:\n")
+
+
+def test_fetch_batches_citations_and_keeps_failures_distinct(settings):
+    urls = ["https://example.org/first", "https://example.org/second"]
+    llm = ScriptedLLM(
+        Action=[decision(query="plant"), decision("finish")],
+        Synthesis=[
+            {
+                "summary": "The plant opened in 2024.",
+                "claims": [
+                    {"claim_id": "C1", "text": "Opened in 2024.", "source_ids": ["S1", "S2"]}
+                ],
+                "insufficient_evidence": False,
+                "missing_information": [],
+                "conflicts": [],
+            }
+        ],
+        PairJudgments=[
+            {
+                "pairs": [
+                    {
+                        "claim_id": "C1",
+                        "verdict": "not_enough_info",
+                        "evidence_refs": [],
+                        "reason": "Page gives no date.",
+                    }
+                ]
+            }
+        ],
+    )
+    search = ScriptedSearch(
+        [snippet(url=urls[0]), snippet(url=urls[1], content="A second source.")],
+        extraction=ExtractionResponse(
+            [{"url": urls[0], "raw_content": "This version lacks a date."}],
+            [{"url": urls[1], "error": "blocked"}],
+        ),
+    )
+    result = ResearchRunner(settings, llm=llm, search=search).run("When?")
+    assert search.extract_requests == [urls]
+    assert "This version lacks a date." in llm.requests[-1].prompt
+    assert "The plant opened in 2024." not in llm.requests[-1].prompt
+    assert result.trace.pair_verdict_counts == {"not_enough_info": 1}
+    assert result.trace.execution_status_counts == {"ok": 1, "evidence_unavailable": 1}
+    assert result.claims[0].verification_status == "partial"
+    assert result.trace.tavily_credits == 2
+    assert [pair["accepted_verdict"] for pair in result.trace.pair_receipts] == [
+        "not_enough_info",
+        None,
+    ]
+
+
+def test_claim_ranked_windows_union_in_document_order(settings, tmp_path):
+    from types import SimpleNamespace
+
+    from groundmark.evidence import prepare_verification
+    from groundmark.evidence_units import make_revision
+    from groundmark.models import Claim, Source
+
+    revision = make_revision(
+        "S1", "\n\n".join(f"Passage {i}. " + "word " * 250 for i in range(1, 6)), ""
+    )
+    source = Source(
+        source_id="S1",
+        url="https://example.org/",
+        title="",
+        content="Discovery",
+        retrieved_at="",
+        query="Where?",
+        round_index=1,
+    )
+    claims = [
+        Claim(claim_id=f"C{n}", text=query, source_ids=["S1"])
+        for n, query in enumerate(["First claim", "Second claim"], 1)
+    ]
+
+    class Reranker:
+        def score(self, query, windows):
+            preferred = {"First claim": ["U5", "U4", "U2"], "Second claim": ["U4", "U2", "U1"]}[
+                query
+            ]
+            return [
+                float(3 - preferred.index(w.unit_ids[0])) if w.unit_ids[0] in preferred else 0.0
+                for w in windows
+            ]
+
+    context = SimpleNamespace(
+        revisions={source.canonical_url: revision},
+        calls=SimpleNamespace(embed=lambda texts: [[1.0] for _ in texts]),
+        reranker=Reranker(),
+    )
+    evidence = prepare_verification(claims, [source], context, [])["S1"]
+    assert evidence.exposed_unit_ids == ["U1", "U2", "U4", "U5"]

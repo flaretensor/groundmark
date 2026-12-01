@@ -14,6 +14,8 @@ class ToolQuote(TypedDict):
     verdict: PairVerdict
     quote: str
     quote_match: QuoteMatch
+    evidence_refs: list[str]
+    revision_sha256: str | None
 
 
 class ToolClaim(TypedDict):
@@ -74,6 +76,8 @@ def build_server(runner: ResearchRunner | None = None) -> FastMCP:
                             "verdict": pair.verdict,
                             "quote": pair.evidence_quote,
                             "quote_match": pair.quote_match,
+                            "evidence_refs": pair.evidence_refs,
+                            "revision_sha256": pair.revision_sha256,
                         }
                         for pair in row.pairs
                         if pair.evidence_quote

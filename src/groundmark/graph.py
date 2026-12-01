@@ -10,6 +10,8 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 
 from groundmark.budget import BudgetRefused
+from groundmark.evidence import Reranker, prepare_verification
+from groundmark.evidence_units import SourceRevision
 from groundmark.models import (
     Action,
     ActionRecord,
@@ -25,6 +27,7 @@ from groundmark.models import (
     Source,
     Synthesis,
 )
+from groundmark.page_fetcher import PageFetcher
 from groundmark.providers import ProviderFailure, SearchResponse
 from groundmark.runtime import Calls
 from groundmark.sources import (
@@ -100,6 +103,11 @@ class GraphContext:
     today: str
     stage_latency_ms: dict[str, float] = field(default_factory=dict)
 
+    page_fetcher: PageFetcher | None = None
+    revisions: dict[str, SourceRevision] = field(default_factory=dict)
+    question_parts: dict[str, list[str]] = field(default_factory=dict)
+    reranker: Reranker | None = None
+
     def safe(self, value: str) -> str:
         return clean_text(self.calls.credentials.redact(value))
 
@@ -111,14 +119,23 @@ def _get_sources(state: State) -> list[Source]:
     return [Source.model_validate(source) for source in state.get("sources", [])]
 
 
-def _source_prompt(sources: list[Source], limit: int | None = None) -> str:
+def _source_prompt(sources: list[Source], context: GraphContext, limit: int | None = None) -> str:
     return "\n".join(
         untrusted_source(
             row.source_id,
             title=row.title,
             url=row.url,
             published_date=row.published_date or "",
-            content=row.evidence_text(limit),
+            content="\n\n".join(
+                [
+                    row.evidence_text(limit),
+                    *(
+                        context.question_parts.get(row.source_id, [])
+                        if row.page_retrieved_at
+                        else []
+                    ),
+                ]
+            ),
         )
         for row in sources
     )
@@ -182,7 +199,7 @@ def decide(state: State, context: GraphContext) -> State:
             ensure_ascii=False,
         )
         + "\n"
-        + _source_prompt(_synthesis_sources(sources), limit=1200)
+        + _source_prompt(_synthesis_sources(sources), context, limit=1200)
     )
     try:
         schema = ExtractOrFinishAction if search_unavailable else Action
@@ -358,7 +375,7 @@ def synthesize(state: State, context: GraphContext) -> State:
     picked_ids = [source.source_id for source in picked]
     prompt = (
         f"Current date: {context.today}\nQuestion: {state['question']}\n"
-        f"{_source_prompt(picked, limit=1200)}"
+        f"{_source_prompt(picked, context, limit=1200)}"
     )
     try:
         output = context.calls.structured(
@@ -415,19 +432,36 @@ def synthesize(state: State, context: GraphContext) -> State:
 
 
 def verify(state: State, context: GraphContext) -> State:
-    if "synthesis" not in state or context.calls.usd_stopped:
+    if "synthesis" not in state:
         return {}
     output = Synthesis.model_validate(state["synthesis"])
     selected_ids = set(state.get("synthesis_sources", []))
     sources = [source for source in _get_sources(state) if source.source_id in selected_ids]
-    pairs = context.verifier.verify(output.claims, sources, state["question"], context.today)
+    notes = list(state.get("notes", []))
+    evidence = prepare_verification(output.claims, sources, context, notes)
+    pairs = context.verifier.verify(
+        output.claims, sources, state["question"], context.today, evidence=evidence
+    )
     return {
+        "notes": notes,
+        "extracted_source_ids": list(
+            dict.fromkeys(
+                [
+                    *state.get("extracted_source_ids", []),
+                    *(
+                        source.source_id
+                        for source in sources
+                        if source.canonical_url in context.revisions
+                    ),
+                ]
+            )
+        ),
         "claims": [
             aggregate(
                 claim, [pair for pair in pairs if pair.claim_id == claim.claim_id]
             ).model_dump(mode="json")
             for claim in output.claims
-        ]
+        ],
     }
 
 
@@ -444,7 +478,9 @@ def finalize(state: State, context: GraphContext) -> State:
         if row.status == "supported":
             text = strip_markers(row.claim.text, set(), []).strip()
             references = " ".join(
-                f"[{pair.source_id}]" for pair in row.pairs if pair.verdict == "supports"
+                f"[{pair.source_id}]"
+                for pair in row.pairs
+                if pair.execution_status == "ok" and pair.verdict == "supports"
             )
             summary.append(f"{text} {references}")
         elif row.status == "conflicting":
@@ -455,7 +491,7 @@ def finalize(state: State, context: GraphContext) -> State:
                     source_ids=[
                         pair.source_id
                         for pair in row.pairs
-                        if pair.verdict in {"supports", "refutes"}
+                        if pair.execution_status == "ok" and pair.verdict in {"supports", "refutes"}
                     ],
                     origin="verification",
                 )
@@ -470,9 +506,9 @@ def finalize(state: State, context: GraphContext) -> State:
     for conflict in conflicts:
         unique_conflicts.setdefault((conflict.topic, conflict.description), conflict)
     notes.extend(
-        f"{pair.claim_id}/{pair.source_id}: {pair.raw_verdict} downgraded because quote was missing"
+        f"{pair.claim_id}/{pair.source_id}: {pair.raw_verdict} had {pair.reference_integrity} evidence references"
         for pair in pairs
-        if pair.raw_verdict != pair.verdict
+        if pair.execution_status == "invalid_reference"
     )
     stop = "budget" if calls.budget_stopped else state.get("stop_reason") or "completed"
     reserved = calls.ledger.total(calls.run_id)
@@ -484,8 +520,11 @@ def finalize(state: State, context: GraphContext) -> State:
         trajectory=state.get("trajectory", []),
         stop_reason=stop,
         claim_status_counts=dict(Counter(row.status for row in claims)),
-        pair_verdict_counts=dict(Counter(pair.verdict for pair in pairs)),
-        quote_match_counts=dict(Counter(pair.quote_match for pair in pairs)),
+        pair_verdict_counts=dict(
+            Counter(pair.verdict for pair in pairs if pair.execution_status == "ok")
+        ),
+        execution_status_counts=dict(Counter(pair.execution_status for pair in pairs)),
+        reference_integrity_counts=dict(Counter(pair.reference_integrity for pair in pairs)),
         stripped_source_ids=state.get("stripped", []),
         synthesis_source_ids=state.get("synthesis_sources", []),
         extracted_source_ids=state.get("extracted_source_ids", []),

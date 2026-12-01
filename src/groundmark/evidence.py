@@ -1,42 +1,39 @@
-import json
+from __future__ import annotations
+
 import os
-from dataclasses import dataclass
-from datetime import UTC, datetime
 from functools import lru_cache
 from math import fsum, sqrt
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from groundmark.budget import BudgetRefused
-from groundmark.graph import GraphContext, State
-from groundmark.models import Source
+from groundmark.evidence_units import (
+    FetchFailure,
+    SourceRevision,
+    UnitWindow,
+    segment,
+    unit_windows,
+)
+from groundmark.models import Claim, Source
 from groundmark.providers import ProviderFailure
-from groundmark.sources import canonical_url, private_json, text_digest
+from groundmark.sources import canonical_url
+from groundmark.verification import VerificationEvidence
+
+if TYPE_CHECKING:
+    from groundmark.graph import GraphContext, State
+
 
 RERANKER_MODEL = "cross-encoder/ms-marco-MiniLM-L6-v2"
 RERANKER_REVISION = "233902d25c440f23af6f7d6e94d2946bac0bee0a"
-PAGE_CHAR_LIMIT = 200_000
-
-
-@dataclass(frozen=True)
-class Chunk:
-    start: int
-    end: int
-    text: str
+# PROVISIONAL: inherited from H7, unjustified, debt.
+EMBEDDING_BATCH_SIZE = 32
+CROSS_ENCODER_BATCH_SIZE = 16
+CANDIDATE_WINDOWS = 20
+SELECTED_WINDOWS = 3
 
 
 class Reranker(Protocol):
-    def score(self, claim: str, chunks: list[Chunk]) -> list[float]: ...
-
-
-def chunk_page(text: str, size: int = 1200, overlap: int = 200) -> list[Chunk]:
-    chunks = []
-    for start in range(0, len(text), size - overlap):
-        end = min(start + size, len(text))
-        chunks.append(Chunk(start, end, text[start:end]))
-        if end == len(text):
-            break
-    return chunks
+    def score(self, query: str, windows: list[UnitWindow]) -> list[float]: ...
 
 
 def cosine(left: list[float], right: list[float]) -> float:
@@ -54,72 +51,59 @@ def _cross_encoder():
 
 
 class CrossEncoderReranker:
-    def score(self, claim: str, chunks: list[Chunk]) -> list[float]:
+    def score(self, query: str, windows: list[UnitWindow]) -> list[float]:
         scores = _cross_encoder().predict(
-            [(claim, chunk.text) for chunk in chunks], batch_size=16, show_progress_bar=False
+            [(query, window.text) for window in windows],
+            batch_size=CROSS_ENCODER_BATCH_SIZE,
+            show_progress_bar=False,
         )
         return list(scores)
 
 
-def _cap_page(text: str, source_id: str, notes: list[str]) -> str:
-    if len(text) > PAGE_CHAR_LIMIT:
-        notes.append(f"{source_id}: page truncated to {PAGE_CHAR_LIMIT} characters")
-    return text[:PAGE_CHAR_LIMIT]
-
-
-def _pages(
-    sources: list[Source], context: GraphContext, notes: list[str]
-) -> dict[str, tuple[str | None, str]]:
-    pages = {}
-    wanted = {}
-    cache_dir = context.calls.settings.cache_dir / "extract"
-    for source in sources:
-        url = canonical_url(source.url)
-        path = cache_dir / f"{text_digest(url)}.json"
-        if context.use_cache and path.is_file():
-            try:
-                snapshot = json.loads(path.read_text(encoding="utf-8"))
-                text = snapshot["text"]
-                if isinstance(text, str):
-                    text = _cap_page(text, source.source_id, notes)
-                    if text.strip():
-                        pages[source.source_id] = (snapshot.get("retrieved_at"), text)
-                        notes.append(f"{source.source_id}: reused a private extraction snapshot")
-                        continue
-            except (ValueError, KeyError, TypeError):
-                pass
-        wanted[url] = (source, path)
-    if not wanted:
-        return pages
-    try:
-        response = context.calls.extract([source.url for source, _ in wanted.values()])
-    except (ProviderFailure, BudgetRefused):
-        return pages
-    retrieved_at = datetime.now(UTC).isoformat()
-    for item in response.pages:
-        canonical = canonical_url(str(item.get("url", "")))
-        raw = item.get("raw_content") or item.get("content")
-        if canonical not in wanted or not isinstance(raw, str) or not raw.strip():
+def acquire(sources: list[Source], context: GraphContext, notes: list[str]) -> dict[str, str]:
+    """Fetch missing revisions once. The registry retains exact pages outside graph state."""
+    missing = {
+        source.canonical_url: source
+        for source in sources
+        if source.canonical_url not in context.revisions
+    }
+    failures = {}
+    if not missing:
+        return failures
+    outcomes = (
+        context.page_fetcher.fetch([source.original_url for source in missing.values()])
+        if context.page_fetcher is not None
+        else []
+    )
+    for outcome in outcomes:
+        url = canonical_url(outcome.url)
+        if url not in missing:
             continue
-        source, path = wanted[canonical]
-        text = _cap_page(context.safe(raw), source.source_id, notes)
-        if not text.strip():
+        source = missing[url]
+        if isinstance(outcome, FetchFailure):
+            failures[source.source_id] = outcome.reason
             continue
-        pages[source.source_id] = (retrieved_at, text)
-        private_json(
-            path,
-            {"url": source.url, "retrieved_at": retrieved_at, "text": text},
-        )
-    for source, _ in wanted.values():
-        if source.source_id not in pages:
-            notes.append(f"{source.source_id}: extraction returned no usable source text")
-    return pages
+        units = outcome.units or segment(outcome.content)
+        if outcome.completeness_status == "failed" or not units:
+            failures[source.source_id] = "No usable evidence units"
+            continue
+        revision = outcome.model_copy(update={"source_id": source.source_id, "units": units})
+        context.revisions[url] = revision
+        if revision.completeness_status == "truncated":
+            notes.append(
+                f"{source.source_id}: page truncated to {revision.truncated_at_chars} characters"
+            )
+    for url, source in missing.items():
+        if url not in context.revisions:
+            reason = failures.setdefault(source.source_id, "Document acquisition unavailable")
+            notes.append(f"{source.source_id}: {reason}")
+    return failures
 
 
 def _vectorize(context: GraphContext, texts: list[str]) -> list[list[float]]:
     vectors = []
-    for offset in range(0, len(texts), 32):
-        batch = texts[offset : offset + 32]
+    for offset in range(0, len(texts), EMBEDDING_BATCH_SIZE):
+        batch = texts[offset : offset + EMBEDDING_BATCH_SIZE]
         response = context.calls.embed(batch)
         if len(response) != len(batch) or not response[0]:
             raise ProviderFailure("nebius", "invalid_embeddings")
@@ -129,34 +113,73 @@ def _vectorize(context: GraphContext, texts: list[str]) -> list[list[float]]:
     return vectors
 
 
-def _select_parts(
+def _rank(
+    revision: SourceRevision,
+    queries: list[str],
     context: GraphContext,
-    source: Source,
-    page: str,
-    question: str,
-    reranker: Reranker | None,
     notes: list[str],
-) -> list[str]:
-    chunks = chunk_page(page)
-    try:
-        vectors = _vectorize(context, [chunk.text for chunk in chunks] + [question])
-    except BudgetRefused:
+    *,
+    union_in_document_order: bool,
+) -> list[UnitWindow]:
+    windows = unit_windows(revision.units, revision)
+    if not windows or not queries:
         return []
-    except ProviderFailure as error:
-        notes.append(f"{source.source_id}: evidence embeddings unavailable ({error.kind})")
-        return []
-    order = sorted(range(len(chunks)), key=lambda index: -cosine(vectors[index], vectors[-1]))
-    candidates = [chunks[index] for index in order[:20]]
-    if reranker is not None:
+    # Ranking cannot change the selected evidence if all windows fit the document-order union.
+    if len(windows) == 1 or (union_in_document_order and len(windows) <= SELECTED_WINDOWS):
+        return windows
+    vectors = _vectorize(context, [window.text for window in windows] + queries)
+    window_vectors, query_vectors = vectors[: len(windows)], vectors[len(windows) :]
+    reranker = context.reranker
+    if reranker is None and context.calls.settings.reranker == "cross-encoder":
+        reranker = CrossEncoderReranker()
+    selected: dict[int, None] = {}
+    for query, vector in zip(queries, query_vectors, strict=True):
+        order = sorted(range(len(windows)), key=lambda i: -cosine(window_vectors[i], vector))
+        candidates = order[:CANDIDATE_WINDOWS]
+        if reranker:
+            try:
+                scores = reranker.score(query, [windows[i] for i in candidates])
+                candidates = [
+                    i
+                    for i, _ in sorted(
+                        zip(candidates, scores, strict=True), key=lambda item: -item[1]
+                    )
+                ]
+            except (ImportError, RuntimeError, OSError, ValueError):
+                notes.append(
+                    f"{revision.source_id}: CPU reranker unavailable; used embedding order"
+                )
+        selected.update(dict.fromkeys(candidates[:SELECTED_WINDOWS]))
+    return [windows[i] for i in (sorted(selected) if union_in_document_order else selected)]
+
+
+def prepare_verification(
+    claims: list[Claim], sources: list[Source], context: GraphContext, notes: list[str]
+) -> dict[str, VerificationEvidence]:
+    if not claims:
+        return {}
+    cited = {source_id for claim in claims for source_id in claim.source_ids}
+    failures = acquire([source for source in sources if source.source_id in cited], context, notes)
+    queries = list(dict.fromkeys(claim.text for claim in claims))
+    evidence = {}
+    for source in sources:
+        revision = context.revisions.get(source.canonical_url)
+        if revision is None:
+            evidence[source.source_id] = VerificationEvidence(
+                None,
+                [],
+                "evidence_unavailable",
+                failures.get(source.source_id, "No acquired revision for this source"),
+            )
+            continue
         try:
-            scores = reranker.score(question, candidates)
-            candidates = [
-                item
-                for _, item in sorted(zip(scores, candidates, strict=True), key=lambda row: -row[0])
-            ]
-        except (ImportError, RuntimeError, OSError, ValueError):
-            notes.append(f"{source.source_id}: CPU reranker unavailable; used embedding order")
-    return [chunk.text for chunk in candidates[:3]]
+            selected = _rank(revision, queries, context, notes, union_in_document_order=True)
+            ids = [unit_id for window in selected for unit_id in window.unit_ids]
+            evidence[source.source_id] = VerificationEvidence(revision, ids)
+        except (ProviderFailure, BudgetRefused) as error:
+            status = "budget_exhausted" if isinstance(error, BudgetRefused) else "provider_error"
+            evidence[source.source_id] = VerificationEvidence(revision, [], status, error.kind)
+    return evidence
 
 
 def extract_evidence(
@@ -164,24 +187,28 @@ def extract_evidence(
 ) -> State:
     wanted = set(state["action"]["source_ids"])
     sources = [Source.model_validate(row) for row in state.get("sources", [])]
-    selected = [source for source in sources if source.source_id in wanted][:5]
+    selected = [source for source in sources if source.source_id in wanted]
     notes = list(state.get("notes", []))
-    pages = _pages(selected, context, notes)
-    if reranker is None and context.calls.settings.reranker == "cross-encoder":
-        reranker = CrossEncoderReranker()
+    acquire(selected, context, notes)
+    if reranker is not None:
+        context.reranker = reranker
 
     received = []
     for source in selected:
-        page = pages.get(source.source_id)
-        if page is None or context.calls.budget_stopped:
+        revision = context.revisions.get(source.canonical_url)
+        if revision is None:
             continue
-        retrieved_at, content = page
-        parts = _select_parts(context, source, content, state["question"], reranker, notes)
-        if parts:
-            source.page_parts = parts
-            source.page_retrieved_at = retrieved_at
-            source.evidence_scope = "page"
-            received.append(source.source_id)
+        received.append(source.source_id)
+        try:
+            windows = _rank(
+                revision, [state["question"]], context, notes, union_in_document_order=False
+            )
+        except (BudgetRefused, ProviderFailure) as error:
+            notes.append(f"{source.source_id}: evidence ranking unavailable ({error.kind})")
+            continue
+        context.question_parts[source.source_id] = [window.text for window in windows]
+        source.page_retrieved_at = revision.retrieved_at
+        source.evidence_scope = "page"
     return {
         "sources": [source.model_dump(mode="json") for source in sources],
         "extracted_source_ids": list(

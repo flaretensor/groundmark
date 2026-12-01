@@ -45,9 +45,8 @@ def _write_text(result: ResearchResult) -> None:
         if row.reason:
             print(f"  {row.reason}")
         for pair in row.pairs:
-            print(
-                f"  [{pair.source_id}] {pair.verdict}, {pair.quote_match}  {sources[pair.source_id]}"
-            )
+            label = pair.verdict if pair.execution_status == "ok" else pair.execution_status
+            print(f"  [{pair.source_id}] {label}  {sources[pair.source_id]}")
             if pair.evidence_quote:
                 print(f'    "{pair.evidence_quote}"')
     trace = result.trace

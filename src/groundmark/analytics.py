@@ -14,10 +14,43 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from groundmark.config import Settings
-from groundmark.models import ResearchResult
+from groundmark.evidence_units import SourceRevision
+from groundmark.models import PairVerification, ResearchResult
 from groundmark.nli import NLI_MODELS
 from groundmark.pricing import EMBEDDING_MODEL
 from groundmark.sources import private_json
+
+PAIR_FIELDS = [
+    ("claim_id", pa.string()),
+    ("source_id", pa.string()),
+    ("revision_sha256", pa.string()),
+    ("exposed_unit_ids", pa.list_(pa.string())),
+    ("raw_verdict", pa.string()),
+    ("evidence_refs", pa.list_(pa.string())),
+    ("reference_integrity", pa.string()),
+    ("accepted_verdict", pa.string()),
+    ("execution_status", pa.string()),
+    ("reason", pa.string()),
+    ("cited", pa.bool_()),
+]
+UNIT_SCHEMA = pa.schema(
+    [
+        ("source_id", pa.string()),
+        ("revision_sha256", pa.string()),
+        ("unit_id", pa.string()),
+        ("type", pa.string()),
+        ("start", pa.int32()),
+        ("end", pa.int32()),
+        ("table_id", pa.string()),
+        ("header_status", pa.string()),
+        ("structure_reliability", pa.string()),
+    ]
+)
+
+
+def pair_receipt(pair: PairVerification) -> dict:
+    return pair.model_dump(mode="json", include={name for name, _ in PAIR_FIELDS})
+
 
 RUN_SCHEMA = pa.schema(
     [
@@ -41,6 +74,12 @@ RUN_SCHEMA = pa.schema(
                     [
                         ("source_id", pa.string()),
                         ("url", pa.string()),
+                        ("original_url", pa.string()),
+                        ("canonical_url", pa.string()),
+                        ("revision_sha256", pa.string()),
+                        ("extraction_method", pa.string()),
+                        ("completeness_status", pa.string()),
+                        ("truncated_at_chars", pa.int32()),
                         ("content_sha256", pa.string()),
                         ("retrieved_at", pa.string()),
                         ("page_part_sha256s", pa.list_(pa.string())),
@@ -61,23 +100,8 @@ CLAIM_SCHEMA = pa.schema(
         ("quote_verified", pa.int32()),
         ("quote_attempted", pa.int32()),
         ("claim_text", pa.string()),
-        (
-            "pair_verdicts",
-            pa.list_(
-                pa.struct(
-                    [
-                        ("source_id", pa.string()),
-                        ("verdict", pa.string()),
-                        ("raw_verdict", pa.string()),
-                        ("quote_match", pa.string()),
-                        ("evidence_quote", pa.string()),
-                        ("evidence_scope", pa.string()),
-                        ("cited", pa.bool_()),
-                        ("error_code", pa.string()),
-                    ]
-                )
-            ),
-        ),
+        ("verification_status", pa.string()),
+        ("pair_verdicts", pa.list_(pa.struct(PAIR_FIELDS))),
     ]
 )
 
@@ -100,6 +124,8 @@ class RunProvenance:
     config_sha256: str | None = None
     models: dict = field(default_factory=dict)
     tavily_receipts: list[dict] = field(default_factory=list)
+    revisions: list[SourceRevision] = field(default_factory=list)
+    additional_arm_pairs: dict[str, list[dict]] = field(default_factory=dict)
 
 
 def provenance(
@@ -108,6 +134,8 @@ def provenance(
     question_id: str | None,
     arm: str | None,
     options: dict,
+    revisions: list[SourceRevision],
+    additional_arm_pairs: dict[str, list[dict]],
 ) -> RunProvenance:
     commit = settings.git_commit_sha
     if not commit:
@@ -140,6 +168,8 @@ def provenance(
             "reranker": settings.reranker,
         },
         receipts,
+        revisions,
+        additional_arm_pairs,
     )
 
 
@@ -154,6 +184,7 @@ def append_result(
     if destination.is_dir():
         return
 
+    revisions = {revision.source_id: revision for revision in metadata.revisions}
     run = {
         "run_id": run_id,
         "finished_at": datetime.now(UTC).isoformat(),
@@ -172,14 +203,23 @@ def append_result(
             {
                 "source_id": source.source_id,
                 "url": source.url,
+                "original_url": source.original_url,
+                "canonical_url": source.canonical_url,
+                "revision_sha256": revision.exact_content_sha256 if revision else None,
+                "extraction_method": revision.extraction_method if revision else None,
+                "completeness_status": revision.completeness_status if revision else None,
+                "truncated_at_chars": revision.truncated_at_chars if revision else None,
                 "content_sha256": hashlib.sha256(source.content.encode()).hexdigest(),
                 "retrieved_at": source.retrieved_at,
                 "page_part_sha256s": [
                     hashlib.sha256(part.encode()).hexdigest() for part in source.page_parts
                 ],
-                "page_retrieved_at": source.page_retrieved_at,
+                "page_retrieved_at": revision.retrieved_at
+                if revision
+                else source.page_retrieved_at,
             }
             for source in result.sources
+            for revision in [revisions.get(source.source_id)]
         ],
         "action_trajectory": json.dumps(
             [step.model_dump(mode="json") for step in trace.trajectory]
@@ -191,12 +231,9 @@ def append_result(
             "run_id": run_id,
             "claim_id": row.claim.claim_id,
             "status": row.status,
-            "quote_verified": sum(
-                pair.quote_match in {"exact", "normalized"} for pair in row.pairs
-            ),
-            "quote_attempted": sum(pair.quote_match != "not_applicable" for pair in row.pairs),
+            "verification_status": row.verification_status,
             "claim_text": row.claim.text,
-            "pair_verdicts": [pair.model_dump(mode="json") for pair in row.pairs],
+            "pair_verdicts": [pair_receipt(pair) for pair in row.pairs],
         }
         for row in result.claims
     ]
@@ -204,6 +241,25 @@ def append_result(
         staged = Path(temp)
         pq.write_table(pa.Table.from_pylist([run], schema=RUN_SCHEMA), staged / "run.parquet")
         pq.write_table(pa.Table.from_pylist(claims, schema=CLAIM_SCHEMA), staged / "claims.parquet")
+        pairs = [
+            {"arm": metadata.arm, **pair} for claim in claims for pair in claim["pair_verdicts"]
+        ]
+        for arm, arm_pairs in metadata.additional_arm_pairs.items():
+            pairs.extend({"arm": arm, **pair} for pair in arm_pairs)
+        pq.write_table(
+            pa.Table.from_pylist(pairs, schema=pa.schema([("arm", pa.string()), *PAIR_FIELDS])),
+            staged / "pairs.parquet",
+        )
+        units = [
+            {
+                **unit.model_dump(include=set(UNIT_SCHEMA.names)),
+                "source_id": revision.source_id,
+                "revision_sha256": revision.exact_content_sha256,
+            }
+            for revision in metadata.revisions
+            for unit in revision.units
+        ]
+        pq.write_table(pa.Table.from_pylist(units, schema=UNIT_SCHEMA), staged / "units.parquet")
         private_json(staged / "raw_tavily.json", metadata.tavily_receipts)
         for path in staged.iterdir():
             path.chmod(0o600)
@@ -223,6 +279,7 @@ def _rows(connection, query: str) -> list[dict]:
 def report(directory: Path) -> dict:
     runs = sorted(directory.glob("*/run.parquet"))
     claims = sorted(directory.glob("*/claims.parquet"))
+    pairs = sorted(directory.glob("*/pairs.parquet"))
     if not runs:
         return {"run_count": 0, "run_statuses": [], "claim_statuses": [], "per_run": []}
     with duckdb.connect(":memory:") as connection:
@@ -232,6 +289,25 @@ def report(directory: Path) -> dict:
         connection.read_parquet([str(path) for path in claims], union_by_name=True).create_view(
             "claims"
         )
+        execution_counts = []
+        semantic_counts = []
+        if pairs:
+            connection.read_parquet([str(path) for path in pairs]).create_view("pairs")
+            execution_counts = _rows(
+                connection,
+                """
+                SELECT arm, execution_status, COUNT(*) AS count FROM pairs
+                GROUP BY arm, execution_status ORDER BY arm, execution_status
+            """,
+            )
+            semantic_counts = _rows(
+                connection,
+                """
+                SELECT arm, accepted_verdict, COUNT(*) AS count FROM pairs
+                WHERE execution_status = 'ok'
+                GROUP BY arm, accepted_verdict ORDER BY arm, accepted_verdict
+            """,
+            )
         headline = _rows(
             connection,
             """
@@ -246,6 +322,8 @@ def report(directory: Path) -> dict:
         )[0]
         return {
             **headline,
+            "pair_execution_counts": execution_counts,
+            "pair_verdict_counts": semantic_counts,
             "run_statuses": _rows(
                 connection,
                 "SELECT status, COUNT(*) AS count FROM runs GROUP BY status ORDER BY status",

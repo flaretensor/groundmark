@@ -1,10 +1,20 @@
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 PairVerdict = Literal["supports", "refutes", "not_enough_info"]
 ClaimStatus = Literal["supported", "refuted", "not_enough_evidence", "conflicting"]
 QuoteMatch = Literal["exact", "normalized", "missing", "not_applicable"]
+ExecutionStatus = Literal[
+    "ok",
+    "provider_error",
+    "budget_exhausted",
+    "parse_error",
+    "evidence_unavailable",
+    "invalid_reference",
+    "multiple_verdicts",
+]
+ReferenceIntegrity = Literal["valid", "invalid", "missing"]
 EvidenceScope = Literal["snippet", "page"]
 
 
@@ -47,6 +57,8 @@ class Assessment(StrictOutput):
 class Source(BaseModel):
     source_id: str
     url: str
+    original_url: str = ""
+    canonical_url: str = ""
     title: str
     content: str
     score: float | None = None
@@ -57,6 +69,14 @@ class Source(BaseModel):
     evidence_scope: EvidenceScope = "snippet"
     page_parts: list[str] = Field(default_factory=list)
     page_retrieved_at: str | None = None
+
+    @model_validator(mode="after")
+    def read_legacy_urls(self) -> "Source":
+        from groundmark.sources import canonical_url
+
+        self.original_url = self.original_url or self.url
+        self.canonical_url = self.canonical_url or canonical_url(self.url) or self.url
+        return self
 
     def evidence_text(self, limit: int | None = None) -> str:
         return "\n\n".join((self.content[:limit], *self.page_parts))
@@ -99,7 +119,7 @@ class Synthesis(StrictOutput):
 class PairJudgment(StrictOutput):
     claim_id: str
     verdict: PairVerdict
-    evidence_quote: str
+    evidence_refs: list[str]
     reason: str
 
 
@@ -111,16 +131,33 @@ class PairVerification(BaseModel):
     claim_id: str
     source_id: str
     verdict: PairVerdict
-    raw_verdict: PairVerdict
-    quote_match: QuoteMatch
-    evidence_quote: str
+    accepted_verdict: PairVerdict | None
+    raw_verdict: PairVerdict | None
+    evidence_refs: list[str] = Field(default_factory=list)
+    exposed_unit_ids: list[str] = Field(default_factory=list)
+    revision_sha256: str | None = None
+    reference_integrity: ReferenceIntegrity = "missing"
+    execution_status: ExecutionStatus = "ok"
+    quote_match: QuoteMatch = "not_applicable"
+    evidence_quote: str = ""
     reason: str
     evidence_scope: EvidenceScope = "snippet"
     evidence_preview: str = ""
     cited: bool = True
     error_code: Literal["multiple_verdicts"] | None = None
 
-    @field_validator("verdict", "raw_verdict", mode="before")
+    @model_validator(mode="before")
+    @classmethod
+    def read_legacy_pair(cls, data):
+        if isinstance(data, dict) and "accepted_verdict" not in data:
+            data = dict(data)
+            if data.get("error_code") == "multiple_verdicts":
+                data.update(accepted_verdict=None, execution_status="multiple_verdicts")
+            else:
+                data["accepted_verdict"] = data.get("verdict")
+        return data
+
+    @field_validator("verdict", "accepted_verdict", "raw_verdict", mode="before")
     @classmethod
     def read_legacy_verdict(cls, value):
         aliases = {
@@ -134,6 +171,7 @@ class PairVerification(BaseModel):
 class ClaimResult(BaseModel):
     claim: Claim
     status: ClaimStatus
+    verification_status: Literal["complete", "partial", "incomplete"] = "incomplete"
     pairs: list[PairVerification] = Field(default_factory=list)
     reason: str = ""
 
@@ -179,6 +217,9 @@ class ResearchTrace(BaseModel):
     stop_reason: str
     claim_status_counts: dict[str, int] = Field(default_factory=dict)
     pair_verdict_counts: dict[str, int] = Field(default_factory=dict)
+    execution_status_counts: dict[str, int] = Field(default_factory=dict)
+    reference_integrity_counts: dict[str, int] = Field(default_factory=dict)
+    pair_receipts: list[dict] = Field(default_factory=list)
     quote_match_counts: dict[str, int] = Field(default_factory=dict)
     stripped_source_ids: list[str] = Field(default_factory=list)
     synthesis_source_ids: list[str] = Field(default_factory=list)

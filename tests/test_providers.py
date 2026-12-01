@@ -60,3 +60,33 @@ def test_tavily_search_passes_exclusions_only_when_configured():
         client.close()
     assert "exclude_domains" not in requests[0][1]
     assert requests[1][1]["exclude_domains"] == ["huggingface.co", "kaggle.com"]
+
+
+def test_tavily_extract_requests_basic_markdown_without_query():
+    from groundmark.providers import TavilySearchClient
+
+    requests = []
+    client = TavilySearchClient("mock-tavily")
+
+    def extract(urls, **kwargs):
+        requests.append((urls, kwargs))
+        return {"results": [], "failed_results": [{"url": urls[0]}]}
+
+    try:
+        client.client.extract = extract
+        assert client.extract(["https://example.org/"], 1).failures == [
+            {"url": "https://example.org/"}
+        ]
+    finally:
+        client.close()
+    assert requests == [
+        (
+            ["https://example.org/"],
+            {
+                "extract_depth": "basic",
+                "format": "markdown",
+                "include_usage": True,
+                "timeout": 1,
+            },
+        )
+    ]
