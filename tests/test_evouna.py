@@ -212,3 +212,34 @@ def test_validation_cli_rejects_unknown_template(monkeypatch):
     prefix = ["judge-validate", "--dataset", "evouna", "--live", "--stage-cap-usd", ".01"]
     with pytest.raises(SystemExit, match="2"):
         main(prefix + ["--template", "simpleqa_original"])
+
+
+def test_single_template_summary_and_interrupted_call_retry(settings, tmp_path):
+    class Model:
+        calls = 0
+
+        def complete(self, request):
+            self.calls += 1
+            return Completion('{"grade":"A"}', "stop", TokenUsage(input=5, output=1))
+
+    ledger = validation_ledger(tmp_path, LIMIT, "single")
+    model = Model()
+    judge = AnswerJudge(settings, Credentials("", ""), ledger, model)
+    grader = dataset_graders("evouna")[0]
+    pair = Pair("NQ", 1, "fid", True, "Question?", "a", "a")
+    directory = tmp_path / "run"
+    key = evouna.digest(f"{pair.id}:{grader.name}")
+    path = directory / "responses" / f"{key}.json"
+    path.parent.mkdir(parents=True)
+    # An interrupted call leaves a pending record and an unsettled reservation.
+    path.write_text('{"state": "pending", "attempts": [{}]}')
+    reserved = {f"{directory.name}:{key}"}
+    assert evouna.grade_pair(pair, grader, directory, judge, reserved)["state"] == "pending"
+    assert model.calls == 0
+    record = evouna.grade_pair(pair, grader, directory, judge, reserved, retry_unconfirmed=True)
+    assert (record["state"], record["grade"], model.calls) == ("complete", "CORRECT", 1)
+    assert evouna.grade_pair(pair, grader, directory, judge, reserved, True) == record
+    assert model.calls == 1
+    summary = evouna.summarize([record], [pair], (grader,))
+    assert summary["paired_disagreements"] is None
+    assert set(summary["templates"]) == {grader.name}

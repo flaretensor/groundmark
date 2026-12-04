@@ -47,6 +47,11 @@ def main(argv: list[str] | None = None) -> None:
     validate.add_argument("--judge-model", choices=JUDGE_MODELS, default=JUDGE_MODEL)
     validate.add_argument("--probe", type=int, default=0, help="grade only the first N pairs")
     validate.add_argument("--template", choices=DATASET_GRADERS["evouna"])
+    validate.add_argument(
+        "--retry-unconfirmed",
+        action="store_true",
+        help="re-grade pairs whose earlier call was interrupted before its outcome was recorded",
+    )
     for name in ("frames-run", "frames-judge"):
         frames = commands.add_parser(name)
         frames.add_argument("--stage", choices=STAGES, required=True)
@@ -279,6 +284,7 @@ def _evaluate(args) -> None:
             judge_model=args.judge_model,
             probe=args.probe,
             template=args.template,
+            retry_unconfirmed=args.retry_unconfirmed,
         )
         print(json.dumps(result))
     elif args.command == "report":

@@ -120,12 +120,18 @@ def grade_pair(
     directory: Path,
     judge: AnswerJudge,
     already_reserved: set[str],
+    retry_unconfirmed: bool = False,
 ) -> dict:
     key = digest(f"{pair.id}:{grader.name}")
     path = directory / "responses" / f"{key}.json"
-    if path.exists():
-        return json.loads(path.read_bytes())
     run_id = f"{directory.name}:{key}"
+    if path.exists():
+        cached = json.loads(path.read_bytes())
+        # An interrupted call may or may not have been billed, so it is retried only on request;
+        # its reservation stays in the ledger at the worst-case amount.
+        if not (retry_unconfirmed and cached.get("state") == "pending"):
+            return cached
+        already_reserved = already_reserved - {run_id}
     identity = {
         "pair_id": pair.id,
         "dataset": pair.dataset,
@@ -173,6 +179,7 @@ def collect(
     judge: AnswerJudge,
     price=PRICE,
     probe: int = 0,
+    retry_unconfirmed: bool = False,
 ) -> tuple[list[dict], dict, int, str]:
     ledger = judge.ledger
     reserved = ledger.scope_run_ids()
@@ -182,7 +189,12 @@ def collect(
         with ThreadPoolExecutor(max_workers=WORKERS) as pool:
             while chunk := list(islice(tasks, WORKERS)):
                 results = list(
-                    pool.map(lambda task: grade_pair(*task, directory, judge, reserved), chunk)
+                    pool.map(
+                        lambda task: grade_pair(
+                            *task, directory, judge, reserved, retry_unconfirmed
+                        ),
+                        chunk,
+                    )
                 )
                 for result in results:
                     recorded[result["pair_id"], result["grader_template"]] = result
@@ -275,7 +287,9 @@ def summarize(records, eligible, graders, price=PRICE) -> dict:
                 for system in EVOUNA_JUDGES
             },
         }
-    return {"templates": report, "paired_disagreements": disagreements(records, names)}
+    # Template disagreement needs both rubrics graded on the same pairs.
+    paired = disagreements(records, names) if len(names) == 2 else None
+    return {"templates": report, "paired_disagreements": paired}
 
 
 def probe_summary(records: list[dict]) -> dict:
@@ -299,6 +313,7 @@ def run_validation(
     judge_model: str = JUDGE_MODEL,
     probe: int = 0,
     template: str | None = None,
+    retry_unconfirmed: bool = False,
 ) -> dict:
     if judge_model not in PRICES:
         raise ValueError(f"Unpriced judge model: {judge_model}")
@@ -344,7 +359,9 @@ def run_validation(
         os.environ["TAVILY_API_KEY"] = ""
         os.environ["GROUNDMARK_DISABLE_TAVILY"] = "1"
         with live_judge(settings, ledger) as judge:
-            records, preflight, n, stop = collect(strata, graders, directory, judge, price, probe)
+            records, preflight, n, stop = collect(
+                strata, graders, directory, judge, price, probe, retry_unconfirmed
+            )
         usage = {
             **usage_summary(records, price),
             "ledger_reservations": ledger.scope_reservations(),
