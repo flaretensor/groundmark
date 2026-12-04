@@ -497,8 +497,20 @@ def verify(state: State, context: GraphContext) -> State:
         return {}
     output = Synthesis.model_validate(state["synthesis"])
     selected_ids = set(state.get("synthesis_sources", []))
-    sources = [source for source in _get_sources(state) if source.source_id in selected_ids]
+    cited = {source_id for claim in output.claims for source_id in claim.source_ids}
+    read = [source for source in _get_sources(state) if source.source_id in selected_ids]
+    # Claims are checked against fetched pages only. Cited pages are fetched below; uncited
+    # sources are checked only if the agent already fetched them, so a source that was never
+    # fetched yields no pair rather than an "evidence unavailable" failure per claim.
+    sources = [
+        source
+        for source in read
+        if source.source_id in cited or source.canonical_url in context.revisions
+    ]
     notes = list(state.get("notes", []))
+    if output.claims and (unchecked := len(read) - len(sources)):
+        plural = "source was" if unchecked == 1 else "sources were"
+        notes.append(f"{unchecked} uncited {plural} not checked because no page was fetched")
     evidence = prepare_verification(output.claims, sources, context, notes)
     pairs = context.verifier.verify(
         output.claims, sources, state["question"], context.today, evidence=evidence

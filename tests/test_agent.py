@@ -580,10 +580,11 @@ def test_synthesis_bounds_context_preserves_query_coverage_and_rejects_unseen_id
     } == {"S1"}
     opening, headcount = result.claims
     assert opening.status == "supported"
-    assert opening.verification_status == "partial"
-    assert len(opening.pairs) == len(headcount.pairs) == 10
+    # Only the fetched page is checked; the nine read-but-unfetched sources add no pairs.
+    assert opening.verification_status == "complete"
+    assert len(opening.pairs) == len(headcount.pairs) == 1
     assert opening.pairs[0].accepted_verdict == "supports"
-    assert sum(pair.execution_status == "evidence_unavailable" for pair in opening.pairs) == 9
+    assert "9 uncited sources were not checked because no page was fetched" in result.trace.notes
     assert headcount.status == "not_enough_evidence"
     assert [(row.topic, row.origin, row.source_ids) for row in result.conflicts] == [
         (text, "synthesis", ["S1", "S2"]),
