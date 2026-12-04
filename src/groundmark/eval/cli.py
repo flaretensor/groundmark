@@ -143,7 +143,24 @@ def _frames(args) -> None:
         from groundmark.eval.judge import judge_stage, live_judge
 
         with live_judge(settings, ledger) as judge:
-            print(json.dumps({"graded_arms": judge_stage(frames.ROOT / args.stage, judge)}))
+            graded = judge_stage(frames.ROOT / args.stage, judge)
+        pending = sum(
+            1
+            for path in (frames.ROOT / args.stage).glob("*.json")
+            for arm in json.loads(path.read_bytes())["arms"].values()
+            if not arm["abstain"] and arm["grade"] is None
+        )
+        print(
+            json.dumps(
+                {
+                    "graded_arms": graded,
+                    "ungraded_arms": pending,
+                    "budget_blocked": ledger.scope_blocked,
+                }
+            )
+        )
+        if pending:
+            raise SystemExit(1)
         return
     arms = tuple(arm.strip() for arm in args.arms.split(",") if arm.strip())
     questions = frames.frames_questions(args.stage)
