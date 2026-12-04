@@ -90,3 +90,41 @@ def test_tavily_extract_requests_basic_markdown_without_query():
             },
         )
     ]
+
+
+def test_tavily_search_maps_results_to_provider_neutral_records():
+    from groundmark.providers import SearchResult, TavilySearchClient
+
+    requests = []
+    client = TavilySearchClient("mock-tavily")
+    results = [
+        {"url": f"https://example.org/{index}", "title": "T", "content": "C", "score": 0.5}
+        for index in range(12)
+    ] + [{"title": "no url"}]
+
+    def search(query, **kwargs):
+        requests.append(kwargs)
+        return {"results": results, "usage": {"credits": 1}}
+
+    try:
+        client.client.search = search
+        response = client.search("query", 1, max_results=3)
+    finally:
+        client.close()
+    assert requests[0]["max_results"] == 3
+    assert response.results == [
+        SearchResult(f"https://example.org/{index}", "T", "C", 0.5) for index in range(3)
+    ]
+
+
+def test_search_result_requires_only_url():
+    from groundmark.providers import SearchResult
+
+    assert SearchResult.coerce({"url": "https://example.org/"}) == SearchResult(
+        "https://example.org/"
+    )
+    assert SearchResult.coerce({"title": "missing url"}) is None
+    legacy = {"url": "https://a.org/", "content": "S", "published_date": "2030-01-01"}
+    assert SearchResult.coerce(legacy) == SearchResult(
+        "https://a.org/", snippet="S", published_at="2030-01-01"
+    )

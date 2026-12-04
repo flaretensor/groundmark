@@ -156,7 +156,7 @@ def test_empty_question_does_not_start(monkeypatch):
     app = AppTest.from_file(UI).run()
     app.button[0].click().run()
     assert [warning.value for warning in app.warning] == ["Enter a question first."]
-    assert app.text_area[0].proto.max_chars == 500
+    assert app.text_area[0].proto.max_chars == 1024
     assert not app.error
     assert not app.exception
 

@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter_ns
 from typing import TypedDict
+from urllib.parse import unquote, urlsplit
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
@@ -28,7 +29,7 @@ from groundmark.models import (
     Synthesis,
 )
 from groundmark.page_fetcher import PageFetcher
-from groundmark.providers import ProviderFailure, SearchResponse
+from groundmark.providers import ProviderFailure, SearchResponse, SearchResult
 from groundmark.runtime import Calls
 from groundmark.sources import (
     canonical_url,
@@ -107,6 +108,8 @@ class GraphContext:
     revisions: dict[str, SourceRevision] = field(default_factory=dict)
     question_parts: dict[str, list[str]] = field(default_factory=dict)
     reranker: Reranker | None = None
+    # Evaluation-only oracle: acquire these pages instead of searching.
+    oracle_urls: list[str] | None = None
 
     def safe(self, value: str) -> str:
         return clean_text(self.calls.credentials.redact(value))
@@ -172,6 +175,17 @@ def decide(state: State, context: GraphContext) -> State:
             )
         context.calls.error("decide", BudgetRefused(kind="credits"))
         return {"stop_reason": "budget"}
+    if context.oracle_urls is not None:
+        return _oracle_decision(state, context)
+    if not previous and settings.first_query == "question":
+        # Baseline policy: the request text itself is the first search query.
+        action = Action(
+            action="search",
+            query=state["question"],
+            source_ids=[],
+            rationale="The request text is the first query.",
+        )
+        return {"action": action.model_dump(mode="json"), "plan_rationale": action.rationale}
     search_unavailable = searches >= context.max_searches
     if search_unavailable and (not sources or extracts >= settings.max_extract_calls):
         return {"stop_reason": "max_searches" if sources else "no_sources"}
@@ -233,6 +247,49 @@ def decide(state: State, context: GraphContext) -> State:
     return update
 
 
+def _page_title(url: str) -> str:
+    path = urlsplit(url).path.rstrip("/")
+    return unquote(path.rsplit("/", 1)[-1]).replace("_", " ") or url
+
+
+def _oracle_decision(state: State, context: GraphContext) -> State:
+    """Acquire the supplied pages once, then finish; no search or model decision."""
+    if state.get("trajectory"):
+        return {"stop_reason": "completed" if state.get("sources") else "no_sources"}
+    timestamp = datetime.now(UTC).isoformat()
+    sources = []
+    seen = set()
+    for url in context.oracle_urls or []:
+        key = canonical_url(url)
+        if key is None or key in seen:
+            continue
+        seen.add(key)
+        sources.append(
+            Source(
+                source_id=f"S{len(sources) + 1}",
+                url=url,
+                title=_page_title(url),
+                content="",
+                retrieved_at=timestamp,
+                query="",
+                round_index=0,
+            )
+        )
+    if not sources:
+        return {"stop_reason": "no_sources"}
+    action = Action(
+        action="extract",
+        query="",
+        source_ids=[source.source_id for source in sources],
+        rationale="Oracle evaluation acquires the reference pages.",
+    )
+    return {
+        "sources": [source.model_dump(mode="json") for source in sources],
+        "action": action.model_dump(mode="json"),
+        "plan_rationale": action.rationale,
+    }
+
+
 def _replay(path: Path, context: GraphContext, query: str) -> tuple[SearchResponse, str, bool]:
     if context.use_cache and path.is_file():
         try:
@@ -243,19 +300,21 @@ def _replay(path: Path, context: GraphContext, query: str) -> tuple[SearchRespon
     response = context.calls.search(query)
     timestamp = datetime.now(UTC).isoformat()
     items = []
-    for item in response.results[:5]:
-        if not isinstance(item, dict):
+    for raw in response.results[: context.calls.settings.max_results]:
+        item = SearchResult.coerce(raw)
+        if item is None:
             continue
-        original_url = str(item.get("url") or "")
+        original_url = item.url
         if context.safe(original_url) != original_url:
             continue
+        # The cache keeps the historical key names so earlier replay entries stay readable.
         items.append(
             {
                 "url": original_url,
-                "title": context.safe(str(item.get("title") or ""))[:500],
-                "content": context.safe(str(item.get("content") or ""))[:5000],
-                "score": item.get("score"),
-                "published_date": context.safe(str(item.get("published_date") or ""))[:100] or None,
+                "title": context.safe(item.title or "")[:500],
+                "content": context.safe(item.snippet or "")[:5000],
+                "score": item.score,
+                "published_date": context.safe(item.published_at or "")[:100] or None,
             }
         )
     if context.use_cache:
@@ -284,25 +343,27 @@ def search(state: State, context: GraphContext, query: str) -> State:
     else:
         for item in response.results:
             url = canonical_url(item["url"])
-            content = item["content"]
-            digest = text_digest(content)
-            if not url or not content.strip() or url in urls or digest in content_hashes:
+            content = item.get("content") or ""
+            digest = text_digest(content) if content.strip() else None
+            # A result needs only a URL; an absent snippet is not a reason to drop it.
+            if not url or url in urls or digest in content_hashes:
                 continue
             score = item.get("score")
             row = Source(
                 source_id=f"S{len(sources) + 1}",
                 url=item["url"],
-                title=item["title"] or url,
+                title=item.get("title") or url,
                 content=content,
                 score=float(score) if isinstance(score, int | float) else None,
-                published_date=item["published_date"],
+                published_date=item.get("published_date"),
                 retrieved_at=timestamp,
                 query=query,
                 round_index=round_index,
             )
             sources.append(row)
             urls.add(url)
-            content_hashes.add(digest)
+            if digest:
+                content_hashes.add(digest)
             added.append(row.source_id)
     record = SearchRound(
         round_index=round_index, queries=[query], source_ids=added, cache_hits=int(hit)
@@ -432,7 +493,7 @@ def synthesize(state: State, context: GraphContext) -> State:
 
 
 def verify(state: State, context: GraphContext) -> State:
-    if "synthesis" not in state:
+    if "synthesis" not in state or not context.calls.settings.verify_claims:
         return {}
     output = Synthesis.model_validate(state["synthesis"])
     selected_ids = set(state.get("synthesis_sources", []))
@@ -510,6 +571,8 @@ def finalize(state: State, context: GraphContext) -> State:
         for pair in pairs
         if pair.execution_status == "invalid_reference"
     )
+    if calls.settings.answer_mode == "synthesized":
+        summary = [synthesis.summary.strip()] if synthesis and synthesis.summary.strip() else []
     stop = "budget" if calls.budget_stopped else state.get("stop_reason") or "completed"
     reserved = calls.ledger.total(calls.run_id)
     trace = ResearchTrace(

@@ -9,6 +9,7 @@ from groundmark.eval.datasets import (
     CACHE,
     DRUID,
     EVOUNA,
+    FRAMES,
     SEAL_0,
     SEAL_HARD,
     SIMPLEQA,
@@ -116,11 +117,45 @@ def sealqa_split(hard: list[dict], seal_0: list[dict]) -> dict:
     }
 
 
+# PROVISIONAL sizes. DEV 50 estimates the arms' discordance rate to about +/-0.13 at 0.3
+# and surfaces failure groups of at least 10% (5 expected cases); it is not powered.
+# The TEST pool of 300 is an ordered list: a run takes its first n, with n chosen from
+# DEV discordance before TEST is opened (n of about 103 for a 15-point effect at
+# discordance 0.30, about 194 for 10 points at 0.25; alpha 0.05, power 0.8).
+FRAMES_DEV = 50
+FRAMES_TEST_POOL = 300
+
+
+def frames_split(rows: list[dict]) -> dict:
+    ids = sorted(int(row[""]) for row in rows)
+    if len(set(ids)) != len(ids):
+        raise ValueError("Duplicate FRAMES row indexes")
+    types = {int(row[""]): row["reasoning_types"].split(" | ") for row in rows}
+    random.Random(SEED).shuffle(ids)
+
+    def counts(keys: list[int]) -> dict[str, int]:
+        return dict(sorted(Counter(t for key in keys for t in types[key]).items()))
+
+    dev, test = ids[:FRAMES_DEV], ids[FRAMES_DEV : FRAMES_DEV + FRAMES_TEST_POOL]
+    reserve = ids[FRAMES_DEV + FRAMES_TEST_POOL :]
+    return {
+        "dataset": FRAMES.manifest(),
+        "seed": SEED,
+        "method": "shuffled row index; TEST is an ordered pool whose first n are run",
+        "dev": dev,
+        "test": test,
+        "reserve": reserve,
+        "smoke": dev[:5],
+        "reasoning_type_counts": {"dev": counts(dev), "test": counts(test)},
+    }
+
+
 def manifests(cache: Path = CACHE) -> dict[str, dict]:
     simpleqa = simpleqa_split(SIMPLEQA.read(cache))
     sealqa = sealqa_split(SEAL_HARD.read(cache), SEAL_0.read(cache))
     return {
         "druid": druid_split(DRUID.read(cache)),
+        "frames": frames_split(FRAMES.read(cache)),
         "simpleqa": simpleqa,
         "sealqa": sealqa,
         "smoke": {

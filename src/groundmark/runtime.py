@@ -1,6 +1,6 @@
 import json
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from threading import Lock
 from time import sleep
@@ -22,6 +22,7 @@ from groundmark.providers import (
     ProviderFailure,
     SearchClient,
     SearchResponse,
+    SearchResult,
 )
 from groundmark.telemetry import RunTelemetry
 
@@ -245,7 +246,12 @@ class Calls:
             "search",
             "tavily",
             Amount(credits=1),
-            lambda: self.search_client.search(query, self.settings.tavily_timeout, **filters),
+            lambda: self.search_client.search(
+                query,
+                self.settings.tavily_timeout,
+                max_results=self.settings.max_results,
+                **filters,
+            ),
             lambda response: (
                 Amount(credits=1 if response.credits is None else response.credits),
                 None,
@@ -258,7 +264,10 @@ class Calls:
             {"query": query, **filters},
             response.raw
             or {
-                "results": response.results,
+                "results": [
+                    asdict(item) if isinstance(item, SearchResult) else item
+                    for item in response.results
+                ],
                 "credits": response.credits,
             },
         )

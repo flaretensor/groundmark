@@ -10,7 +10,12 @@ from markdown_it import MarkdownIt
 from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
-PAGE_CHAR_LIMIT = 200_000  # PROVISIONAL: existing memory/token bound, unjustified, debt
+# PROVISIONAL: existing bound on the rendered text kept per page, unjustified, debt.
+# It now counts rendered unit text, so Markdown link targets no longer consume it.
+PAGE_CHAR_LIMIT = 200_000
+# PROVISIONAL: storage bound on raw Markdown per revision, about 3x the longest page seen
+# in the 15-page Tavily Extract sample (315,366 characters); bounds memory, not evidence.
+RAW_CHAR_LIMIT = 1_048_576
 WINDOW_CHARS = 1200  # PROVISIONAL: inherited from H7, unjustified, debt
 
 UnitType = Literal["heading", "paragraph", "list_item", "table_row", "table_caption", "block"]
@@ -39,6 +44,8 @@ class SourceRevision(BaseModel):
     extraction_method: str = "tavily_extract_markdown_basic"
     completeness_status: Literal["complete", "truncated", "failed"] = "complete"
     truncated_at_chars: int | None = None
+    raw_chars: int | None = None
+    dropped_units: int = 0
     units: list[EvidenceUnit] = Field(default_factory=list)
 
 
@@ -61,19 +68,41 @@ def make_revision(
     *,
     url: str = "",
 ) -> SourceRevision:
-    truncated = len(content) > PAGE_CHAR_LIMIT
-    retained = content[:PAGE_CHAR_LIMIT]
-    return SourceRevision(
+    """Keep whole evidence units within the rendered-text bound.
+
+    Raw Markdown is stored up to RAW_CHAR_LIMIT. Units are kept in document order while
+    their rendered text fits PAGE_CHAR_LIMIT; the first unit that does not fit and every
+    later unit are dropped, so no row or paragraph is cut. If the raw bound cut the page,
+    the last unit is dropped as well because it may be partial. truncated_at_chars is the
+    raw offset where retained evidence ends.
+    """
+    raw_cut = len(content) > RAW_CHAR_LIMIT
+    retained = content[:RAW_CHAR_LIMIT]
+    revision = SourceRevision(
         source_id=source_id,
         url=url,
         retrieved_at=retrieved_at,
         extraction_method=extraction_method,
         content=retained,
         exact_content_sha256=hashlib.sha256(retained.encode("utf-8")).hexdigest(),
-        completeness_status="truncated" if truncated else "complete",
-        truncated_at_chars=PAGE_CHAR_LIMIT if truncated else None,
-        units=segment(retained),
+        raw_chars=len(content),
     )
+    segmented = segment(retained)
+    candidates = segmented[:-1] if raw_cut else segmented
+    kept = []
+    size = 0
+    for unit in candidates:
+        size += bool(kept) + len(render_unit(unit, revision))
+        if size > PAGE_CHAR_LIMIT:
+            break
+        kept.append(unit)
+    dropped = len(segmented) - len(kept)
+    if raw_cut or dropped:
+        revision.completeness_status = "truncated"
+        revision.truncated_at_chars = kept[-1].end if kept else 0
+    revision.dropped_units = dropped
+    revision.units = kept
+    return revision
 
 
 def _code_end(text: str, start: int) -> int:

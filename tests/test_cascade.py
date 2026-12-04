@@ -1,7 +1,9 @@
-import numpy as np
 import pytest
 
-from groundmark.eval.cascade import analyze_subset
+np = pytest.importorskip("numpy")
+pytest.importorskip("sklearn")
+
+from groundmark.eval.cascade import analyze_subset  # noqa: E402
 
 
 def test_cascade_uses_highest_training_cutoff_that_retains_hosted_refutes_and_ties():

@@ -1,0 +1,219 @@
+"""Summaries for FRAMES arm runs: correctness, cost, latency, retrieval and paired contrasts."""
+
+import json
+from collections import Counter
+from math import comb, sqrt
+from pathlib import Path
+
+import numpy as np
+
+from groundmark.eval.frames import ARM_LABELS, ARMS, ROOT
+from groundmark.sources import private_json
+
+# (treatment, comparison): what the difference isolates.
+CONTRASTS = (
+    ("A3", "A1", "agent loop vs single search with the request text"),
+    ("A2", "A1", "agent-written query vs request text, one search each"),
+    ("A3", "A2", "iteration: up to three searches vs one agent-written search"),
+    ("A4", "A3", "retrieval headroom: reference pages vs agent loop"),
+    ("A1", "A0", "search vs no search"),
+)
+RESAMPLES = 10_000
+SEED = 42
+Z_ALPHA, Z_BETA = 1.959964, 0.841621  # two-sided alpha 0.05, power 0.8
+
+
+def outcome(arm: dict) -> str:
+    if arm.get("abstain"):
+        return "abstain"
+    return {
+        "CORRECT": "correct",
+        "INCORRECT": "incorrect",
+        "NOT_ATTEMPTED": "not_attempted",
+    }.get(arm.get("grade"), "ungraded")
+
+
+def _quantiles(values: list[float]) -> dict:
+    if not values:
+        return {"p50": None, "p95": None}
+    p50, p95 = np.quantile(values, (0.5, 0.95)).tolist()
+    return {"p50": p50, "p95": p95}
+
+
+def _mean(values: list[float]) -> float | None:
+    return float(np.mean(values)) if values else None
+
+
+def arm_summary(records: list[dict]) -> dict:
+    counts = Counter(outcome(record) for record in records)
+    n = len(records)
+    graded = n - counts["ungraded"]
+    attempted = counts["correct"] + counts["incorrect"]
+    acquired = [r["gold_acquired"]["recall"] for r in records if r.get("gold_acquired")]
+    discovered = [r["gold_discovered"]["recall"] for r in records if r.get("gold_discovered")]
+    return {
+        "n": n,
+        "counts": {
+            key: counts[key]
+            for key in ("correct", "incorrect", "not_attempted", "abstain", "ungraded")
+        },
+        # Primary: share of all questions answered correctly; abstentions count as not correct.
+        "correct_rate": counts["correct"] / graded if graded and not counts["ungraded"] else None,
+        "accuracy_when_attempted": counts["correct"] / attempted if attempted else None,
+        "tavily_credits": {
+            "total": sum(r.get("tavily_credits", 0) for r in records),
+            "mean": _mean([r.get("tavily_credits", 0) for r in records]),
+        },
+        "estimated_usd": {
+            "total": sum(r.get("estimated_usd", 0) for r in records),
+            "mean": _mean([r.get("estimated_usd", 0) for r in records]),
+        },
+        "searches_mean": _mean([r.get("searches", 0) for r in records]),
+        "latency_ms_including_failures": _quantiles(
+            [r["processing_ms"] for r in records if r.get("processing_ms") is not None]
+        ),
+        "gold_discovered_recall_mean": _mean([v for v in discovered if v is not None]),
+        "gold_acquired_recall_mean": _mean([v for v in acquired if v is not None]),
+        "stop_reasons": dict(Counter(r.get("stop_reason") for r in records)),
+        "flagged_questions": sum(bool(r.get("flagged_sources")) for r in records),
+    }
+
+
+def attribution(records: list[dict]) -> dict:
+    """Split answers that were not correct by how many reference pages the arm acquired."""
+    buckets = Counter()
+    for record in records:
+        if outcome(record) in {"correct", "ungraded"} or not record.get("gold_acquired"):
+            continue
+        recall = record["gold_acquired"]["recall"]
+        if recall is None:
+            key = "no_matchable_reference"
+        elif recall == 0:
+            key = "no_reference_page_acquired"
+        elif recall < 1:
+            key = "some_reference_pages_acquired"
+        else:
+            key = "all_reference_pages_acquired"
+        buckets[key] += 1
+    return dict(sorted(buckets.items()))
+
+
+def mcnemar_p(b: int, c: int) -> float | None:
+    """Exact two-sided McNemar test on discordant pairs."""
+    n = b + c
+    if n == 0:
+        return None
+    tail = sum(comb(n, k) for k in range(min(b, c) + 1)) / 2**n
+    return min(1.0, 2 * tail)
+
+
+def required_n(delta: float, discordance: float) -> int | None:
+    """Connor (1987) paired-proportion sample size for the observed effect and discordance."""
+    if delta == 0 or discordance <= delta**2:
+        return None
+    root = Z_ALPHA * sqrt(discordance) + Z_BETA * sqrt(discordance - delta**2)
+    return int(np.ceil(root**2 / delta**2))
+
+
+def paired(rows: list[dict], treatment: str, comparison: str) -> dict:
+    left, right = [], []
+    for row in rows:
+        arms = row["arms"]
+        if treatment not in arms or comparison not in arms:
+            continue
+        a, b = outcome(arms[treatment]), outcome(arms[comparison])
+        if "ungraded" in (a, b):
+            continue
+        left.append(int(a == "correct"))
+        right.append(int(b == "correct"))
+    n = len(left)
+    if not n:
+        return {"n": 0}
+    x, y = np.asarray(left), np.asarray(right)
+    differences = x - y
+    indices = np.random.default_rng(SEED).integers(n, size=(RESAMPLES, n))
+    means = differences[indices].mean(axis=1)
+    only_treatment = int(((x == 1) & (y == 0)).sum())
+    only_comparison = int(((x == 0) & (y == 1)).sum())
+    delta = float(differences.mean())
+    discordance = (only_treatment + only_comparison) / n
+    return {
+        "n": n,
+        "delta": delta,
+        "ci95": np.quantile(means, (0.025, 0.975)).tolist(),
+        "only_treatment_correct": only_treatment,
+        "only_comparison_correct": only_comparison,
+        "discordance": discordance,
+        "mcnemar_exact_p": mcnemar_p(only_treatment, only_comparison),
+        "n_for_80pct_power_at_observed_effect": required_n(delta, discordance),
+    }
+
+
+def summarize(rows: list[dict]) -> dict:
+    arms = [arm for arm in ARMS if any(arm in row["arms"] for row in rows)]
+    types = sorted({kind for row in rows for kind in row["reasoning_types"]})
+    by_type = {}
+    for kind in types:
+        subset = [row for row in rows if kind in row["reasoning_types"]]
+        by_type[kind] = {
+            arm: arm_summary([row["arms"][arm] for row in subset if arm in row["arms"]])[
+                "correct_rate"
+            ]
+            for arm in arms
+        } | {"n": len(subset)}
+    return {
+        "questions": len(rows),
+        "arm_labels": {arm: ARM_LABELS[arm] for arm in arms},
+        "arms": {
+            arm: arm_summary([row["arms"][arm] for row in rows if arm in row["arms"]])
+            for arm in arms
+        },
+        "not_correct_by_reference_pages_acquired": {
+            arm: attribution([row["arms"][arm] for row in rows if arm in row["arms"]])
+            for arm in arms
+            if arm != "A0"
+        },
+        "correct_rate_by_reasoning_type": by_type,
+        "paired": {
+            f"{treatment}-{comparison}": {"isolates": label} | paired(rows, treatment, comparison)
+            for treatment, comparison, label in CONTRASTS
+            if treatment in arms and comparison in arms
+        },
+        "grader_templates": {
+            arm["grader_template"]: arm["grader_sha256"]
+            for row in rows
+            for arm in row["arms"].values()
+            if "grader_template" in arm
+        },
+    }
+
+
+def report(stage: str, root: Path = ROOT, mlflow_uri: str = "") -> dict:
+    rows = [json.loads(path.read_bytes()) for path in sorted((root / stage).glob("*.json"))]
+    if not rows:
+        raise ValueError("No FRAMES results to report")
+    summary = summarize(rows) | {"stage": stage}
+    path = root / "reports" / f"{stage}.json"
+    private_json(path, summary)
+    if mlflow_uri:
+        from groundmark.eval.mlflow_log import log_metrics_artifact
+
+        metrics = {"questions": summary["questions"]}
+        for arm, result in summary["arms"].items():
+            for key in ("correct_rate", "accuracy_when_attempted", "searches_mean"):
+                if result[key] is not None:
+                    metrics[f"{arm}.{key}"] = result[key]
+            metrics[f"{arm}.tavily_credits"] = result["tavily_credits"]["total"]
+            metrics[f"{arm}.estimated_usd"] = result["estimated_usd"]["total"]
+            for quantile, value in result["latency_ms_including_failures"].items():
+                if value is not None:
+                    metrics[f"{arm}.latency_{quantile}_ms"] = value
+        for name, result in summary["paired"].items():
+            if result.get("n"):
+                metrics[f"{name}.delta"] = result["delta"]
+                metrics[f"{name}.discordance"] = result["discordance"]
+        params = {
+            f"grader.{key}.sha256": value for key, value in summary["grader_templates"].items()
+        }
+        log_metrics_artifact(mlflow_uri, f"groundmark-frames-{stage}", path, params, metrics)
+    return summary

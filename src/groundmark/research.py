@@ -76,8 +76,10 @@ class ResearchRunner:
         eval_question_id: str | None = None,
         eval_arm: str | None = None,
         eval_hook: Callable[[State, GraphContext], dict[str, list[dict]] | None] | None = None,
+        oracle_urls: list[str] | None = None,
     ) -> ResearchResult:
-        if len(question) > 500 or not question.strip():
+        """Run the agent. oracle_urls is evaluation-only: acquire those pages, never search."""
+        if len(question) > self.settings.max_question_chars or not question.strip():
             raise ResearchFailure("invalid_question")
 
         settings = self.settings
@@ -144,6 +146,7 @@ class ResearchRunner:
             use_cache,
             today=datetime.now(UTC).date().isoformat(),
             page_fetcher=self.page_fetcher or TavilyPageFetcher(calls, use_cache=use_cache),
+            oracle_urls=oracle_urls,
         )
         try:
             result, additional_pairs = self._run_graph(question, context, live, eval_hook)

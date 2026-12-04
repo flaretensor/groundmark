@@ -1,8 +1,12 @@
-import numpy as np
-from sklearn.model_selection import GroupKFold
+import pytest
 
-from groundmark.eval.checker_analysis import ClaimGroups
-from groundmark.eval.fusion import fuse, recall_cutoff
+np = pytest.importorskip("numpy")
+pytest.importorskip("sklearn")
+
+from sklearn.model_selection import GroupKFold  # noqa: E402
+
+from groundmark.eval.checker_analysis import ClaimGroups  # noqa: E402
+from groundmark.eval.fusion import fuse, recall_cutoff  # noqa: E402
 
 
 def test_fusion_vetoes_only_hosted_support():

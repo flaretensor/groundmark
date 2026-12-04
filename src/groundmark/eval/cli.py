@@ -42,6 +42,20 @@ def main(argv: list[str] | None = None) -> None:
     validate.add_argument("--live", action="store_true", required=True)
     validate.add_argument("--stage-cap-usd", type=Decimal, required=True)
     validate.add_argument("--mlflow-uri", default="")
+    for name in ("frames-run", "frames-judge"):
+        frames = commands.add_parser(name)
+        frames.add_argument("--stage", choices=STAGES, required=True)
+        frames.add_argument("--live", action="store_true", required=True)
+        frames.add_argument("--cap-credits", type=int, required=True)
+        frames.add_argument("--cap-usd", type=Decimal, required=True)
+        frames.add_argument("--confirm-test", action="store_true")
+        if name == "frames-run":
+            frames.add_argument("--arms", default="A0,A1,A2,A3,A4")
+            frames.add_argument("--limit", type=int)
+            frames.add_argument("--resume", action="store_true")
+    frames_report = commands.add_parser("frames-report")
+    frames_report.add_argument("--stage", choices=STAGES, required=True)
+    frames_report.add_argument("--mlflow-uri")
     report = commands.add_parser("report")
     report.add_argument("--stage", choices=STAGES, required=True)
     report.add_argument("--mlflow-uri")
@@ -89,6 +103,11 @@ def main(argv: list[str] | None = None) -> None:
             print(json.dumps(run_hosted(args.local_receipts, args.mlflow_uri)))
         except (ValueError, OSError) as error:
             parser.exit(1, f"{error}\n")
+    elif args.command.startswith("frames-"):
+        try:
+            _frames(args)
+        except (ValueError, OSError) as error:
+            parser.exit(1, f"{error}\n")
     else:
         if args.command == "run" and not args.live:
             parser.error("run requires --live")
@@ -98,6 +117,72 @@ def main(argv: list[str] | None = None) -> None:
             _evaluate(args)
         except (ValueError, OSError) as error:
             parser.exit(1, f"{error}\n")
+
+
+def _frames(args) -> None:
+    from groundmark.config import Settings
+    from groundmark.eval import frames
+
+    settings = Settings()
+    if args.command == "frames-report":
+        from groundmark.eval.frames_report import report
+
+        uri = args.mlflow_uri if args.mlflow_uri is not None else settings.mlflow_tracking_uri
+        print(json.dumps(report(args.stage, mlflow_uri=uri), indent=2))
+        return
+    if args.stage == "test" and not args.confirm_test:
+        raise ValueError("TEST requires --confirm-test")
+    if args.cap_credits < 0 or not args.cap_usd.is_finite() or args.cap_usd < 0:
+        raise ValueError("Stage caps must be nonnegative")
+    from groundmark.budget import usd_amount
+
+    ledger = frames.stage_ledger(
+        frames.ROOT, args.stage, usd_amount(args.cap_credits, args.cap_usd)
+    )
+    if args.command == "frames-judge":
+        from groundmark.eval.judge import judge_stage, live_judge
+
+        with live_judge(settings, ledger) as judge:
+            print(json.dumps({"graded_arms": judge_stage(frames.ROOT / args.stage, judge)}))
+        return
+    arms = tuple(arm.strip() for arm in args.arms.split(",") if arm.strip())
+    questions = frames.frames_questions(args.stage)
+    if args.stage == "test" and args.limit is None:
+        raise ValueError("TEST requires --limit: the first n questions of the TEST pool")
+    if args.limit is not None:
+        if not 0 < args.limit <= len(questions):
+            raise ValueError(f"--limit must be between 1 and {len(questions)}")
+        questions = questions[: args.limit]
+    from groundmark.research import ResearchFailure
+
+    try:
+        research, closed_book, client = frames.live_arms(settings, ledger)
+    except ResearchFailure as error:
+        raise ValueError(str(error)) from None
+    try:
+        completed = frames.run_frames_stage(
+            args.stage,
+            questions,
+            arms,
+            research,
+            closed_book,
+            ledger,
+            confirm_test=args.confirm_test,
+            resume=args.resume,
+        )
+    finally:
+        client.close()
+    print(
+        json.dumps(
+            {
+                "stage": args.stage,
+                "arms": arms,
+                "completed_arm_runs": completed,
+                "questions": len(questions),
+                "budget_blocked": ledger.scope_blocked,
+            }
+        )
+    )
 
 
 def _evaluate(args) -> None:

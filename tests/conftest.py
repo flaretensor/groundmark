@@ -62,7 +62,8 @@ class ScriptedSearch:
             if "content" in item
         }
 
-    def search(self, query, timeout):
+    def search(self, query, timeout, **options):
+        self.options = options
         self.requests.append(query)
         value = self.responses.pop(0)
         if isinstance(value, Exception):

@@ -6,14 +6,16 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from groundmark.analytics import report
-from groundmark.config import Settings
+from groundmark.config import MAX_QUESTION_CHARS, Settings
 from groundmark.models import ResearchResult
 from groundmark.research import Options, ResearchFailure, ResearchRunner
 from groundmark.sources import private_json
 
 FAILURES = {
     "configuration": "Research could not start: set NEBIUS_API_KEY and TAVILY_API_KEY in .env.",
-    "invalid_question": "Research could not start: the question must be 1 to 500 characters.",
+    "invalid_question": (
+        f"Research could not start: the question must be 1 to {MAX_QUESTION_CHARS:,} characters."
+    ),
 }
 
 

@@ -78,8 +78,49 @@ class Completion:
 
 
 @dataclass(frozen=True)
+class SearchResult:
+    """Provider-neutral discovery record.
+
+    Only the URL is required: it is the one field every web search API returns and the
+    only one document acquisition needs. Titles, snippets, scores and dates differ across
+    providers, so they stay optional and an adapter leaves them empty when absent.
+    List order is the provider's ranking.
+    """
+
+    url: str
+    title: str | None = None
+    snippet: str | None = None
+    score: float | None = None
+    published_at: str | None = None
+
+    @classmethod
+    def coerce(cls, item: "SearchResult | dict") -> "SearchResult | None":
+        """Accept an adapter record or a legacy/test mapping with Tavily-style keys."""
+        if isinstance(item, SearchResult):
+            return item
+        if not isinstance(item, dict) or not isinstance(item.get("url"), str):
+            return None
+        score = item.get("score")
+
+        def text(*keys: str) -> str | None:
+            for key in keys:
+                value = item.get(key)
+                if isinstance(value, str) and value:
+                    return value
+            return None
+
+        return cls(
+            url=item["url"],
+            title=text("title"),
+            snippet=text("snippet", "content"),
+            score=float(score) if isinstance(score, int | float) else None,
+            published_at=text("published_at", "published_date"),
+        )
+
+
+@dataclass(frozen=True)
 class SearchResponse:
-    results: list[dict]
+    results: list[SearchResult | dict]
     credits: int | None = None
     raw: dict | None = None
 
@@ -104,8 +145,15 @@ class LLMClient(Protocol):
 
 class SearchClient(Protocol):
     def search(
-        self, query: str, timeout: float, *, exclude_domains: tuple[str, ...] = ()
-    ) -> SearchResponse: ...
+        self,
+        query: str,
+        timeout: float,
+        *,
+        exclude_domains: tuple[str, ...] = (),
+        max_results: int = 10,
+    ) -> SearchResponse:
+        """Return at most max_results ranked SearchResult records; fewer is valid."""
+        ...
 
 
 class ExtractionClient(Protocol):
@@ -204,14 +252,19 @@ class TavilySearchClient:
         return credits if type(credits) is int and credits >= 0 else None
 
     def search(
-        self, query: str, timeout: float, *, exclude_domains: tuple[str, ...] = ()
+        self,
+        query: str,
+        timeout: float,
+        *,
+        exclude_domains: tuple[str, ...] = (),
+        max_results: int = 10,
     ) -> SearchResponse:
         filters = {"exclude_domains": list(exclude_domains)} if exclude_domains else {}
         try:
             data = self.client.search(
                 query,
                 search_depth="basic",
-                max_results=5,
+                max_results=max_results,
                 chunks_per_source=3,
                 include_usage=True,
                 include_published_date=True,
@@ -223,7 +276,10 @@ class TavilySearchClient:
             raise ProviderFailure("tavily", "timeout") from None
         except requests.RequestException:
             raise ProviderFailure("tavily", "connection") from None
-        return SearchResponse(data["results"], self._credits(data), raw=data)
+        results = [
+            result for item in data["results"] if (result := SearchResult.coerce(item)) is not None
+        ][:max_results]
+        return SearchResponse(results, self._credits(data), raw=data)
 
     def extract(self, urls: list[str], timeout: float) -> ExtractionResponse:
         try:

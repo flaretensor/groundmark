@@ -5,6 +5,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from pydantic import Field
 
+from groundmark.config import MAX_QUESTION_CHARS
 from groundmark.models import ClaimStatus, ConflictResult, PairVerdict, QuoteMatch
 from groundmark.research import Options, ResearchFailure, ResearchRunner
 
@@ -52,7 +53,7 @@ def build_server(runner: ResearchRunner | None = None) -> FastMCP:
 
     @server.tool()
     async def research(
-        question: Annotated[str, Field(min_length=1, max_length=500)],
+        question: Annotated[str, Field(min_length=1, max_length=MAX_QUESTION_CHARS)],
         max_rounds: Annotated[int, Field(ge=1, le=2)] = 2,
     ) -> ToolResult:
         try:

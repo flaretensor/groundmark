@@ -91,7 +91,8 @@ def acquire(sources: list[Source], context: GraphContext, notes: list[str]) -> d
         context.revisions[url] = revision
         if revision.completeness_status == "truncated":
             notes.append(
-                f"{source.source_id}: page truncated to {revision.truncated_at_chars} characters"
+                f"{source.source_id}: evidence ends at character {revision.truncated_at_chars} "
+                f"of {revision.raw_chars}; {revision.dropped_units} later units omitted"
             )
     for url, source in missing.items():
         if url not in context.revisions:

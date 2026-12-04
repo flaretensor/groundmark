@@ -85,8 +85,9 @@ def test_model_selects_extraction_before_writing_and_checking(settings):
     assert search.extract_requests == [["https://example.org/"]]
     assert content not in result.model_dump_json()
     (snapshot,) = (settings.cache_dir / "extract" / "revisions").glob("*.json")
-    assert json.loads(snapshot.read_text()) == content[:200_000]
-    assert "S1: page truncated to 200000 characters" in result.trace.notes
+    assert json.loads(snapshot.read_text()) == content
+    (note,) = [note for note in result.trace.notes if note.startswith("S1: evidence ends")]
+    assert note.endswith(f"of {len(content)}; 1 later units omitted")
     assert result.trace.tavily_credits == 2
     date_line = llm.requests[0].prompt.splitlines()[0]
     assert llm.requests[-1].prompt.startswith(f"{date_line}\nQuestion: When?\nClaims:\n")

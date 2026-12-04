@@ -99,14 +99,24 @@ def stage_questions(stage: str, splits: Path = SPLITS) -> list[Question]:
     return questions
 
 
-def source_flags(content: str, question: str, gold: str) -> set[str]:
-    flags = {pattern for pattern in (CANARY, "SealQA", "SimpleQA") if pattern in content}
+LEAK_PATTERNS = (CANARY, "SealQA", "SimpleQA")
+
+
+def source_flags(
+    content: str, question: str, gold: str, patterns: tuple[str, ...] = LEAK_PATTERNS
+) -> set[str]:
+    flags = {pattern for pattern in patterns if pattern in content}
     if question and gold and question in content and gold in content:
         flags.add("question_and_gold")
     return flags
 
 
-def flags_for(sources: list[dict], question: Question, receipts: list[dict]) -> list[dict]:
+def flags_for(
+    sources: list[dict],
+    question: Question,
+    receipts: list[dict],
+    patterns: tuple[str, ...] = LEAK_PATTERNS,
+) -> list[dict]:
     contents = {}
     for receipt in receipts:
         for item in receipt["response"].get("results", []):
@@ -120,7 +130,7 @@ def flags_for(sources: list[dict], question: Question, receipts: list[dict]) -> 
     for source in sources:
         evidence = [source["content"], *source.get("page_parts", [])]
         evidence.extend(contents.get(canonical_url(source["url"]), []))
-        flags = source_flags("\n\n".join(evidence), question.text, question.gold)
+        flags = source_flags("\n\n".join(evidence), question.text, question.gold, patterns)
         if flags:
             flagged.append({"source_id": source["source_id"], "flags": sorted(flags)})
     return flagged

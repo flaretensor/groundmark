@@ -152,12 +152,30 @@ def test_discontinuous_evidence_rendering_offsets_and_deduplication():
     )
 
 
-def test_cap_hash_and_non_ascii_character_offsets():
-    page = revision("μ" * PAGE_CHAR_LIMIT + "!")
-    assert page.truncated_at_chars == PAGE_CHAR_LIMIT
+def test_cap_keeps_whole_units_hash_and_non_ascii_character_offsets():
+    first, second = "μ" * (PAGE_CHAR_LIMIT // 2), "β" * PAGE_CHAR_LIMIT
+    text = f"{first}\n\n{second}\n\nlast"
+    page = revision(text)
+    assert page.content == text and page.raw_chars == len(text)
+    assert page.exact_content_sha256 == hashlib.sha256(text.encode()).hexdigest()
+    assert [text[u.start : u.end] for u in page.units] == [f"{first}\n"]
     assert page.completeness_status == "truncated"
-    assert page.exact_content_sha256 == hashlib.sha256(page.content.encode()).hexdigest()
-    assert page.content == "μ" * PAGE_CHAR_LIMIT
+    assert page.truncated_at_chars == len(first) + 1
+    assert page.dropped_units == 2
+
+
+def test_complete_page_keeps_every_unit():
+    page = revision(DOCUMENT)
+    assert page.completeness_status == "complete" and page.truncated_at_chars is None
+    assert page.dropped_units == 0 and page.units == segment(DOCUMENT)
+
+
+def test_raw_bound_drops_the_possibly_partial_last_unit(monkeypatch):
+    monkeypatch.setattr("groundmark.evidence_units.RAW_CHAR_LIMIT", 10)
+    page = revision("one\n\ntwo two\n\nthree")
+    assert page.content == "one\n\ntwo t" and page.raw_chars == 19
+    assert [page.content[u.start : u.end] for u in page.units] == ["one\n"]
+    assert page.completeness_status == "truncated" and page.truncated_at_chars == 4
 
 
 def test_coverage_failure_falls_back_to_exact_blocks(monkeypatch, caplog):

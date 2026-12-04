@@ -9,7 +9,7 @@ from urllib.parse import quote, urlsplit
 import streamlit as st
 
 from groundmark.client import HttpClient, LocalClient, ResearchClient, RunError
-from groundmark.config import Settings
+from groundmark.config import MAX_QUESTION_CHARS, Settings
 from groundmark.models import ClaimResult, Progress, ResearchResult, Source
 from groundmark.research import EXAMPLES
 from groundmark.sources import canonical_url
@@ -28,7 +28,7 @@ HEADER_HELP = (
 )
 PLACEHOLDER = "Ask a question about anything on the web"
 EMPTY = "Enter a question first."
-LENGTH = "Questions are limited to 500 characters."
+LENGTH = f"Questions are limited to {MAX_QUESTION_CHARS:,} characters."
 BUSY = "Another question is being answered. Groundmark runs one at a time, so try again soon."
 CONFIGURATION = (
     "Groundmark isn't configured. Add NEBIUS_API_KEY and TAVILY_API_KEY to .env and restart."
@@ -517,7 +517,7 @@ def _render_research(client: ResearchClient | None) -> None:
                 "Question",
                 placeholder=PLACEHOLDER,
                 height=80,
-                max_chars=500,
+                max_chars=MAX_QUESTION_CHARS,
                 key="question",
                 label_visibility="collapsed",
             )
@@ -541,7 +541,7 @@ def _render_research(client: ResearchClient | None) -> None:
     question = question or ""
     if submitted and not question.strip():
         st.warning(EMPTY)
-    elif submitted and len(question) > 500:
+    elif submitted and len(question) > MAX_QUESTION_CHARS:
         st.session_state.pop("result", None)
         st.session_state.failure = "invalid_question"
     elif submitted:

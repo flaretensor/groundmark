@@ -22,7 +22,7 @@ class MockRunner:
 def test_api_sync_sse_and_validation(outcome):
     with TestClient(create_app(MockRunner(outcome))) as client:
         assert client.get("/health").json() == {"status": "ok"}
-        invalid = "private-" * 80
+        invalid = "private-" * 130
         response = client.post("/research", json={"question": invalid})
         assert response.status_code == 422
         assert invalid not in response.text

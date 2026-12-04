@@ -37,8 +37,13 @@ class TavilyPageFetcher:
             if hashlib.sha256(text.encode()).hexdigest() != digest:
                 return None
             revision = make_revision(url, text, metadata["retrieved_at"], url=url)
-            revision.completeness_status = metadata["completeness_status"]
-            revision.truncated_at_chars = metadata["truncated_at_chars"]
+            if metadata["completeness_status"] == "truncated":
+                # Entries written before whole-unit truncation stored an already cut page.
+                revision.completeness_status = "truncated"
+                revision.truncated_at_chars = (
+                    revision.truncated_at_chars or metadata["truncated_at_chars"]
+                )
+                revision.raw_chars = metadata.get("raw_chars") or revision.raw_chars
             return revision
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return None

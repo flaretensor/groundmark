@@ -8,13 +8,14 @@ from prometheus_client import CONTENT_TYPE_LATEST
 from pydantic import Field, field_validator
 
 from groundmark.client import RunError, start_events
+from groundmark.config import MAX_QUESTION_CHARS
 from groundmark.metrics import RunMetrics
 from groundmark.models import Progress, ResearchResult
 from groundmark.research import Options, ResearchFailure, ResearchRunner
 
 
 class ResearchRequest(Options):
-    question: str = Field(min_length=1, max_length=500)
+    question: str = Field(min_length=1, max_length=MAX_QUESTION_CHARS)
 
     @field_validator("question")
     @classmethod

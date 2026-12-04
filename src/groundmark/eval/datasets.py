@@ -111,6 +111,14 @@ SIMPLEQA = DatasetFile(
     "b5db21155444763543fe31b67e7cf28ce2bb225742a5b889421c5f182e2f92f5",
     1000,
 )
+FRAMES = DatasetFile(
+    "frames",
+    "google/frames-benchmark",
+    "58d9fb6330f3ab1316d1eca12e5e8ef23dcc22ef",
+    "test.tsv",
+    "4255093c93b595b5b04c7c8dde290b48ec87d72ca0fb0b760d9dd02740d669ff",
+    824,
+)
 EVOUNA = (
     DatasetFile(
         "evouna",
@@ -129,7 +137,7 @@ EVOUNA = (
         2000,
     ),
 )
-DATASETS = (DRUID, SEAL_HARD, SEAL_0, SIMPLEQA, *EVOUNA)
+DATASETS = (DRUID, SEAL_HARD, SEAL_0, SIMPLEQA, FRAMES, *EVOUNA)
 
 
 def evouna_counts(rows: list[dict]) -> dict:
