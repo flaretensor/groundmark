@@ -156,9 +156,9 @@ def grade_pair(
     return cache.response
 
 
-def plan_after_preflight(strata: dict, nanos: int, cap: Amount) -> int:
+def plan_after_preflight(strata: dict, nanos: int, cap: Amount, templates: int = 2) -> int:
     def projection(n):
-        return projected_nanos(nanos, PREFLIGHT, 2 * len(selected_pairs(strata, n)))
+        return projected_nanos(nanos, PREFLIGHT, templates * len(selected_pairs(strata, n)))
 
     ceiling = min(cap.nanos, PROJECTION_LIMIT)
     if projection(N_PER_STRATUM) <= ceiling:
@@ -219,9 +219,9 @@ def collect(
             "template": graders[0].name,
             "usage": usage,
             "estimated_or_reserved_usd": nanos / NANOS_PER_DOLLAR,
-            "projected_full_usd": projected_nanos(nanos, sampled, 2 * len(full_sample))
+            "projected_full_usd": projected_nanos(nanos, sampled, len(graders) * len(full_sample))
             / NANOS_PER_DOLLAR,
-            "n_per_stratum": plan_after_preflight(strata, nanos, ledger.scope_limit)
+            "n_per_stratum": plan_after_preflight(strata, nanos, ledger.scope_limit, len(graders))
             if stop == "finished"
             else 0,
         }
@@ -298,6 +298,7 @@ def run_validation(
     *,
     judge_model: str = JUDGE_MODEL,
     probe: int = 0,
+    template: str | None = None,
 ) -> dict:
     if judge_model not in PRICES:
         raise ValueError(f"Unpriced judge model: {judge_model}")
@@ -311,6 +312,11 @@ def run_validation(
     ]
     strata = sample_groups(eligible)
     graders = dataset_graders("evouna")
+    if template is not None:
+        # One template halves the cost when only that rubric is in use (FRAMES uses one).
+        graders = tuple(grader for grader in graders if grader.name == template)
+        if not graders:
+            raise ValueError(f"Unknown EVOUNA template: {template}")
     settings = Settings(_env_file=None, judge_model=judge_model, thinking_off_timeout=45)
     config = {
         "dataset_files": [spec.manifest() for spec in EVOUNA],
@@ -323,6 +329,9 @@ def run_validation(
         "preflight_pairs": PREFLIGHT,
         "initial_n": N_PER_STRATUM,
     }
+    if judge_model != JUDGE_MODEL or probe:
+        # The gpt-oss-120b run predates this setting and was graded with 1,024 tokens.
+        config["max_output_tokens"] = 8192
     if probe:
         config["probe_pairs"] = probe
     run_id = digest(json.dumps(config, sort_keys=True))[:32]

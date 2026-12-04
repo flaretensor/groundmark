@@ -112,6 +112,9 @@ def test_evouna_preflight_budget_plan_preserves_prefixes():
     assert evouna.plan_after_preflight(strata, 9_000_000, LIMIT) == 125
     assert evouna.plan_after_preflight(strata, 24_000_000, LIMIT) == 0
     assert evouna.selected_pairs(strata, 125) == all_pairs[:500]
+    # One template halves the projected cost of the same sample.
+    assert evouna.plan_after_preflight(strata, 9_000_000, LIMIT, templates=1) == 150
+    assert evouna.plan_after_preflight(strata, 24_000_000, LIMIT, templates=1) == 75
 
 
 def test_evouna_cached_grades_and_retries_use_persistent_ledger(settings, tmp_path):
@@ -170,6 +173,8 @@ def test_probe_grades_only_first_pairs_with_first_template(settings, tmp_path):
         prompts = []
 
         def complete(self, request):
+            # Judges get the reasoning-call ceiling so normal reasoning is never cut off.
+            assert (request.max_tokens, request.timeout) == (8192, settings.thinking_on_timeout)
             self.prompts.append(request.prompt)
             return Completion('{"grade":"A"}', "stop", TokenUsage(input=5, output=1))
 
@@ -200,3 +205,10 @@ def test_validation_cli_rejects_unregistered_judge(monkeypatch):
     prefix = ["judge-validate", "--dataset", "evouna", "--live", "--stage-cap-usd", ".01"]
     with pytest.raises(SystemExit, match="2"):
         main(prefix + ["--judge-model", "nvidia/Nemotron-3.5-Super-VL"])
+
+
+def test_validation_cli_rejects_unknown_template(monkeypatch):
+    monkeypatch.setattr(Credentials, "load", lambda **_: pytest.fail("credentials loaded"))
+    prefix = ["judge-validate", "--dataset", "evouna", "--live", "--stage-cap-usd", ".01"]
+    with pytest.raises(SystemExit, match="2"):
+        main(prefix + ["--template", "simpleqa_original"])

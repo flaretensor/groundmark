@@ -12,7 +12,7 @@ from pydantic import BaseModel, ValidationError
 from groundmark.budget import Amount, BudgetRefused, SpendLedger
 from groundmark.config import Credentials, Settings
 from groundmark.models import Progress, ResearchError, TokenUsage
-from groundmark.pricing import EMBEDDING_MODEL, PRICES
+from groundmark.pricing import EMBEDDING_MODEL, JUDGE_MODELS, PRICES
 from groundmark.providers import (
     CompletionRequest,
     Embedder,
@@ -168,17 +168,22 @@ class Calls:
         temperature: float = 0.1,
         model: str | None = None,
     ) -> Output:
+        resolved = model or self.settings.model
+        # Judges run in their provider-default mode, where most reason before answering, so they
+        # get the reasoning-call output ceiling and timeout. The ceiling guards against runaway
+        # generation and bounds the reserved worst case; it must not cut off normal judgments.
+        reasoning = thinking or resolved in JUDGE_MODELS
         request = CompletionRequest(
-            model=model or self.settings.model,
+            model=resolved,
             system=system,
             prompt=prompt,
             schema=schema,
             thinking=thinking,
-            max_tokens=8192 if thinking else 1024,
+            max_tokens=8192 if reasoning else 1024,
             temperature=temperature,
             timeout=(
                 self.settings.thinking_on_timeout
-                if thinking
+                if reasoning
                 else self.settings.thinking_off_timeout
             ),
         )

@@ -5,6 +5,7 @@ from functools import partial
 from pathlib import Path
 
 from groundmark.eval.datasets import DATASETS
+from groundmark.eval.graders import DATASET_GRADERS
 from groundmark.eval.splits import freeze
 from groundmark.pricing import JUDGE_MODEL, JUDGE_MODELS
 
@@ -45,6 +46,7 @@ def main(argv: list[str] | None = None) -> None:
     validate.add_argument("--mlflow-uri", default="")
     validate.add_argument("--judge-model", choices=JUDGE_MODELS, default=JUDGE_MODEL)
     validate.add_argument("--probe", type=int, default=0, help="grade only the first N pairs")
+    validate.add_argument("--template", choices=DATASET_GRADERS["evouna"])
     for name in ("frames-run", "frames-judge"):
         frames = commands.add_parser(name)
         frames.add_argument("--stage", choices=STAGES, required=True)
@@ -276,6 +278,7 @@ def _evaluate(args) -> None:
             args.mlflow_uri,
             judge_model=args.judge_model,
             probe=args.probe,
+            template=args.template,
         )
         print(json.dumps(result))
     elif args.command == "report":
