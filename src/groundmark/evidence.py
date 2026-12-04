@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 
 RERANKER_MODEL = "cross-encoder/ms-marco-MiniLM-L6-v2"
 RERANKER_REVISION = "233902d25c440f23af6f7d6e94d2946bac0bee0a"
-# PROVISIONAL: inherited from H7, unjustified, debt.
+# Provisional values carried over from the snippet-era pipeline; not yet tuned.
 EMBEDDING_BATCH_SIZE = 32
 CROSS_ENCODER_BATCH_SIZE = 16
 CANDIDATE_WINDOWS = 20

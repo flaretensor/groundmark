@@ -1,80 +1,87 @@
 # Groundmark
 
-**A live-web research agent that shows, claim by claim, whether its sources actually say what the answer says.**
+**Live-web search with a cited answer and a claim-by-claim check of what the fetched pages actually say.**
 
-Built for the ODSC × Nebius hackathon challenge *Build a research agent that brings its sources*.
+Ask a question. Groundmark decides what to search for and which pages to read, writes a short answer with numbered links to its sources, and then checks each claim in that answer against passages from the pages it cites. You see the answer, the evidence behind every claim, and where the sources disagree or fall short.
 
-- **Demo video:** https://youtu.be/ekJM5Sufw5w
-- **Team:** Flare Tensor ([@flaretensor](https://github.com/flaretensor)), solo
+Groundmark started as an entry in the ODSC × Nebius hackathon challenge *Build a research agent that brings its sources*.
 
-## The problem
+- **Demo video:** https://youtu.be/ekJM5Sufw5w (the November 20, 2026 submission; the pipeline has changed since, as described below)
+- **Author:** Flare Tensor ([@flaretensor](https://github.com/flaretensor))
 
-A cited answer looks trustworthy, but a link next to a sentence doesn't mean the page says what the sentence says. Numbers drift between a city and its metro area, a fiscal and a calendar year, or a total and an annual change. Checking every link by hand is slow.
+## What you get
 
-Groundmark is for anyone who needs a current fact they can check before using it: an analyst pulling the latest quarterly figure, a reporter confirming a statistic, a student verifying a number for a paper. It searches the live web, breaks its answer into short claims, and checks each claim against the retrieved text. Only claims that pass the check make it into the answer. Everything else is shown as a conflict or a gap, never hidden.
-
-## Example
-
-**Question:** Who won the 2026 Nobel Prize in Physics, and for what?
-
-**Answer:**
-
-> The Royal Swedish Academy of Sciences awarded the Nobel Prize in Physics 2026 to Francis Halzen of the University of Wisconsin–Madison, USA, announced on 6 October 2026. [1] [2]
-
-The second claim gives the prize citation, quoted from the Nobel press release. Each number links to its source page. Open a claim under **Claims** to see each source's verdict, the verbatim quote the checker relied on and a one-sentence reason. All seven sources read for this answer came from nobelprize.org or the Nobel Prize YouTube channel.
-
-**When sources disagree:** *What is the latest stable release of Python?* Python.org's download page and home page name 3.15.2 as the latest release. Two other pages disagree: a python.org source-releases page, served as a no-script fallback, that listed 3.15.1, and an older article written while 3.15 was still a release candidate. Groundmark marked "the latest stable release is 3.15.2" as **Sources disagree** and kept it out of the answer. The answer kept only the two supported claims, the 3.15.2 and 3.15.0 release dates.
-
-**Failure case:** *What revenue did Apple report for its fiscal 2027 first quarter?* Apple's fiscal first quarter runs from October to December, so on November 20, 2026 it hadn't been reported. The agent ran one search round, found older first-quarter results and a page expecting the next report in late January 2027, and stopped: "This can't be known yet as of today's date." It skipped synthesis and made no claims instead of reporting an earlier quarter's revenue.
-
-| Run | Outcome | Time | Tavily credits | Estimated Nebius cost |
-|---|---|---:|---:|---:|
-| 2026 Nobel Prize in Physics | 2 supported claims, 1 search round | 13.0 s | 2 | $0.009 |
-| Latest stable Python release | 2 supported claims, 1 conflicting claim, 1 round | 16.7 s | 2 | $0.011 |
-| Apple fiscal 2027 first-quarter revenue | Abstained after 1 round | 4.4 s | 2 | $0.0015 |
-| 2030 Nobel Prize in Physics | Abstained after 1 round | 3.1 s | 1 | $0.0008 |
-| 2027 Wimbledon men's singles title | Abstained after 1 round | 4.6 s | 2 | $0.0014 |
-| NVIDIA's most recent quarterly data center revenue | 1 supported claim, 1 round. NVIDIA's own release was read, but its snippet lacked the 21% sequential growth in the claim, so other sources carried it | 17.2 s | 2 | $0.012 |
-| Microsoft's most recent quarterly revenue | 2 supported claims, 1 round. The revenue figure was supported only by an aggregator's company profile | 16.5 s | 2 | $0.009 |
-
-These are all seven live runs made on November 20, 2026 after the last change to the agent, recorded to show behavior. They aren't an accuracy benchmark.
+- **Answer.** A one-sentence answer with a numbered link after each fact. Each number opens the source page.
+- **Claims.** The answer split into short, checkable claims. Each claim is marked **Supported**, **Refuted**, **Conflicting Evidence/Cherrypicking** or **Not Enough Evidence**. Open a claim to see the exact passages the checker relied on and its one-sentence reason. If a source contradicts the answer, a warning appears under it.
+- **Conflicts and gaps.** Disagreements between sources, and facts the sources didn't settle.
+- **Sources.** Every search result kept for the run, marked as read for the answer or retrieved only.
+- **Search details.** Each step the agent took (search, read pages, finish) with the reason it gave, stage timings, token usage, Tavily credits and estimated cost, and the full trace as JSON.
 
 ## How it works
 
 ```mermaid
 flowchart LR
-    Q[Question] --> P[Plan 1-2 queries]
-    P --> S[Tavily Search]
-    S --> A{Assess}
-    A -- refine --> S
-    A -- sufficient --> Y[Synthesize atomic claims]
-    A -- unanswerable --> F[Finalize]
-    Y --> V[Verify each claim against each source read]
-    V -- snippet not enough --> X[Tavily Extract + rerank + re-verify]
-    V --> F
-    X --> F
+    Q[Question] --> D{Decide}
+    D -- search --> S[Tavily Search]
+    D -- read pages --> X[Tavily Extract]
+    S --> D
+    X --> D
+    D -- finish --> W[Write answer and claims]
+    W --> F[Fetch cited pages]
+    F --> C[Check each claim against page passages]
+    C --> R[Answer, claims, sources, trace]
 ```
 
-The agent is a LangGraph `StateGraph`. Planning, assessment, synthesis and verification run on `nvidia/Nemotron-3.5-Super-VL` through Nebius Token Factory, and each step returns a strict Pydantic schema.
+The agent is a LangGraph `StateGraph`. `nvidia/Nemotron-3.5-Super-VL` on Nebius Token Factory makes every decision, writes the answer and checks the claims. Every model call returns a strict JSON schema.
 
-1. **Plan.** Writes one or two search queries. The current date turns "latest" or "this year" into explicit years.
-2. **Search.** Tavily Search (basic, 5 results per query). Results are deduplicated by canonical URL or content hash and get stable IDs (`S1`, `S2`, …) that the model must cite exactly. The UI renumbers sources 1, 2, 3 in the order the answer cites them.
-3. **Assess.** Decides whether the sources answer the question for the right entity, place and period. It can run one focused follow-up search (at most two rounds), or stop when the answer can't exist yet.
-4. **Synthesize.** Writes up to six short, atomic claims from up to ten sources. Each claim carries its scope and period, and disagreements and gaps are recorded explicitly.
-5. **Verify.** Checks every claim against every source the answer was written from, in parallel. Each pair gets `supported`, `contradicted` or `not_supported`, plus a verbatim quote of at most 300 characters. If the quote can't be found in the source text, the verdict is downgraded to `not_supported`.
-6. **Extract fallback.** When a claim isn't supported by its search snippet, Tavily Extract fetches the cited page. Groundmark splits it into chunks, picks candidates with `Qwen/Qwen3-Embedding-8B` on Nebius, reranks them on CPU with a cross-encoder (in Docker), and checks again.
-7. **Finalize.** The answer is built only from supported claims. A claim with both support and contradiction is `conflicting`. `not_supported` means the retrieved text doesn't prove the claim, not that the claim is false.
+1. **Decide.** At each step the model sees the question, the current date, the sources found so far and its remaining budget, and chooses one action: search with a new query, read up to five retrieved pages, or finish. Code enforces the limits (three searches, one page-reading call and six steps by default), refuses repeated queries and drops any source ID the model wasn't given.
+2. **Search.** Tavily Search returns up to 10 results per query. Groundmark keeps its own provider-neutral record of each result (only the URL is required), removes duplicates by canonical URL and content, and gives each result an ID the model must cite exactly.
+3. **Read pages.** Tavily Extract returns each page as Markdown. Groundmark splits it into structural units (headings, paragraphs, list items, table rows with their headers) with exact character offsets, ranks windows of units against the question with `Qwen/Qwen3-Embedding-8B`, and shows the best windows to the model.
+4. **Write.** From up to ten sources, the model writes a one-sentence cited answer, up to six atomic claims, the conflicts it noticed and what is still missing. If the question can't be answered yet, for example a result that hasn't been announced, it says so and makes no claims.
+5. **Check.** Groundmark fetches every page a claim cites (and reuses pages already read). For each source it picks the passages most relevant to the claims, using embeddings and, in Docker, a CPU cross-encoder, and asks the checker to judge every claim against them. A verdict of supports or refutes counts only if it names passage IDs the checker was actually shown. Otherwise it is recorded but not counted.
+6. **Combine.** A claim is Supported if some source supports it and none refutes it, Refuted if the reverse, and Conflicting if both happen. A claim with neither is Not Enough Evidence, which means the fetched text doesn't establish it, not that it is false.
 
-**Safety.** Web content is passed to the model as untrusted data blocks, and prompts tell the model to ignore instructions inside them. Secrets are redacted from questions, and URLs that contain secrets are dropped. The model is told not to output URLs or HTML, and any source ID it invents is stripped. The UI escapes web text so a page can't inject Markdown.
+`GROUNDMARK_ANSWER_MODE=supported_only` restores the hackathon behavior, where the answer is rebuilt from Supported claims only.
 
-**Cost control.** Each call reserves a pessimistic estimate in an append-only ledger before it runs, then records actual usage. Default limits are 6 Tavily credits and $0.15 per run, and 1,000 credits and $5 in total. If search credits run out, the agent still answers from the sources it already has. These are software estimates, not provider invoices or spending caps.
+**Safety.** Web content reaches the model as untrusted data blocks, and every prompt tells the model to ignore instructions inside them. API keys are redacted from questions and search text, and URLs or fetched pages that contain a key are dropped. The answer prompt forbids URLs and HTML, and any source ID the model invents is stripped. The UI escapes web text so a page can't inject Markdown.
 
-## Required services
+**Cost control.** Before each provider call, Groundmark reserves a worst-case estimate in an append-only ledger, then records the actual usage. Default limits are 6 Tavily credits and $0.15 per run, and 1,000 credits and $5 in total. These are software estimates, not provider invoices or hard spending caps.
 
-| Service | How Groundmark uses it |
+## Evaluation
+
+All evaluation data is pinned to a dataset revision and file hash, and every split is frozen in [`eval/splits`](eval/splits) before any run. The `groundmark-eval` command fetches the data, runs the arms and writes private receipts with per-call usage.
+
+### Choosing the answer judge
+
+Benchmark answers are graded by an LLM judge against the reference answer, using the SimpleQA Verified rubric. To pick the judge, five candidates graded the same 600 human-labeled answers from EVOUNA (Natural Questions and TriviaQA, 150 per dataset × human-correct/incorrect, one answer per question). The candidates were every Nebius text model priced at or below `gpt-oss-120b`, the original judge, excluding the Nemotron family that writes the answers.
+
+| Judge | Agrees with humans | Accepts a wrong answer | Rejects a right answer | USD per 1,000 calls |
+|---|---:|---:|---:|---:|
+| `MiniMaxAI/MiniMax-M3.1-Flash` | 94.3% (566/600) | 6.3% (19/300) | 5.0% (15/300) | $0.056 |
+| `openai/gpt-oss-120b` | 92.8% (557/600) | 5.7% (17/300) | 8.7% (26/300) | $0.334 |
+| `zai-org/GLM-5.3-Flash` | 92.8% (557/600) | 9.0% (27/300) | 5.3% (16/300) | $0.236 |
+| `google/gemma-3-27b-it` | 91.0% (546/600) | 15.0% (45/300) | 3.0% (9/300) | $0.083 |
+| `Qwen/Qwen3-30B-A3B-Instruct-2507` | 90.7% (536/591) | 15.6% (46/295) | 3.0% (9/296) | $0.174 |
+
+MiniMax agreed with the human labels significantly more often than Gemma and Qwen (paired exact McNemar, Holm-adjusted p = 0.007 and 0.003). Against `gpt-oss-120b` and GLM it was 1.5 points higher, with a 95% bootstrap interval of −0.3 to +3.3 points, so that difference isn't established. MiniMax was chosen because it had the highest observed agreement, no failed calls and the lowest cost. Caveats: `gpt-oss-120b` ran earlier, with a 1,024-token output cap instead of 8,192, and its cost is averaged over a run that used two rubrics; Qwen had 9 server errors, which are excluded; GLM's 4 truncated outputs count as not correct; costs are estimates from token usage. EVOUNA answers are short, so this doesn't validate the judge on longer multi-part answers.
+
+### FRAMES: does model-directed search help?
+
+The main question is whether letting the model direct an iterative search beats a single search with the same generator, and at what cost in credits, tokens and latency. It is measured on [FRAMES](https://huggingface.co/datasets/google/frames-benchmark) (824 multi-hop questions with reference Wikipedia pages), split into a 50-question DEV set, whose first five questions form the smoke set, and an ordered 300-question TEST pool from which a run takes the first n.
+
+| Arm | What changes |
 |---|---|
-| Nebius Token Factory | `nvidia/Nemotron-3.5-Super-VL` plans, assesses, synthesizes and verifies. `Qwen/Qwen3-Embedding-8B` ranks page chunks in the Extract fallback. |
-| Tavily | Search finds live sources, and Extract fetches full pages when snippets are too short. Every source keeps its URL, dates and `S#` ID from search through the final answer. |
+| A0 | No search; the model answers from memory (diagnostic only) |
+| A1 | One search with the question as the query (baseline) |
+| A2 | One search with a query the agent writes |
+| A3 | The agent loop, up to three searches |
+| A4 | The FRAMES reference pages, fetched and ranked instead of searched (diagnostic) |
+
+A1 to A4 share the generator, the answer prompt, the page-reading cap and the evidence selection; A0 uses the same model and sampling settings without sources. The primary comparison is A3 against A1 on judged correctness, with paired bootstrap intervals and exact McNemar tests. The report also gives cost, p50/p95 latency including failures, how many reference pages were found and read, and results by FRAMES reasoning type. Arms follow different search paths, so a difference compares two policies end to end rather than isolating one component, and A4 is not an upper bound: other pages can answer too, and only ranked windows of each reference page are shown.
+
+**Status:** a five-question smoke run confirmed that every arm works end to end with the real providers (30 Tavily credits and about $0.08 of model calls before judging). Five questions say nothing about accuracy, and no DEV or TEST results exist yet.
+
+An earlier study compared six local NLI and fact-checking models with the hosted checker on DRUID's human-labeled web evidence (`groundmark-eval checker`). It used the previous quote-based checking protocol, so its numbers don't carry over to the current checker.
 
 ## Run it
 
@@ -86,7 +93,7 @@ cd groundmark
 cp .env.example .env    # add NEBIUS_API_KEY and TAVILY_API_KEY; .env is git-ignored
 ```
 
-**Docker Compose (recommended).** This starts the API, the Streamlit UI, Postgres for LangGraph checkpoints and MLflow for traces. It also turns on the CPU reranker, which is off by default elsewhere.
+**Docker Compose (recommended).** This starts the API, the Streamlit UI, Postgres for LangGraph checkpoints and MLflow for traces, and turns on the CPU cross-encoder.
 
 ```bash
 scripts/compose.sh up               # add --monitoring for Prometheus and Grafana
@@ -96,7 +103,7 @@ scripts/compose.sh down
 
 If a default port is taken, the script picks the next free one and writes it to `.cache/compose-ports.env`.
 
-**Local with uv** (Python 3.13). Checkpoints go to SQLite and the reranker is off.
+**Local with uv** (Python 3.13). Checkpoints go to SQLite and the cross-encoder is off.
 
 ```bash
 uv sync
@@ -117,43 +124,43 @@ python src/agent.py "Your research question"
 - `uv run uvicorn groundmark.api:app` serves `POST /research`, `POST /research/stream` (server-sent events), `/health` and `/metrics`.
 - `uv run groundmark-mcp` exposes a `research` tool over MCP stdio.
 
+**Settings** are read from `.env` or the environment:
+
+| Variable | Default | Effect |
+|---|---|---|
+| `GROUNDMARK_ANSWER_MODE` | `synthesized` | `supported_only` rebuilds the answer from Supported claims |
+| `GROUNDMARK_VERIFY_CLAIMS` | `true` | Turn the claim check off |
+| `GROUNDMARK_MAX_SEARCHES` | `3` | Searches the agent may run |
+| `GROUNDMARK_MAX_RESULTS` | `10` | Results kept per search (Tavily's default) |
+| `GROUNDMARK_CHECKER` | `nebius` | `local-nli` checks claims with a local DeBERTa NLI model (needs the `eval` extra) |
+| `GROUNDMARK_MAX_TAVILY_CREDITS`, `GROUNDMARK_MAX_USD` | `6`, `0.15` | Per-run limits |
+
 ## Trace and observability
 
-Every run has a `run_id` and a redacted trace. In the UI, the **Search details** tab shows each round's queries and the agent's decision, stage timings and usage, and has a button to download the full trace as JSON. The trace holds:
-- the queries, assessment decisions and stop reason;
-- per-stage latency and OpenTelemetry spans;
-- token counts, including reasoning tokens;
-- Tavily credits and estimated cost.
-
-API keys, hidden reasoning and full page text never go into the trace. In Docker, spans are exported to MLflow. Each run also appends a row to local Parquet files, which `groundmark report` summarizes with DuckDB (status counts, p50/p95 latency, credits, cost). An optional Prometheus and Grafana profile shows the live metrics.
+Every run has a `run_id` and a redacted trace with the agent's steps and stop reason, per-stage latency and OpenTelemetry spans, token counts including reasoning tokens, Tavily credits and estimated cost. API keys, hidden reasoning and page text never go into the trace. In Docker, spans are exported to MLflow. Each run also writes Parquet records of its sources, claims, every claim-source check (verdict, passage IDs, page hash, status) and evidence units, which `groundmark report` summarizes with DuckDB. An optional Prometheus and Grafana profile shows live metrics.
 
 ## Limitations
 
-- **The checker is a model.** The same model writes and checks the claims. A verdict is the model's judgment plus a literal quote match, not proof. In an earlier Tokyo population run the answer matched the official source it cited: the Tokyo Metropolitan Government figure of 14.273 million as of October 1, 2025, plus the urban-area estimate, each labeled with its scope. But the cross-check flagged a prefecture figure as contradicting a city-proper figure, and it accepted a low-quality page's claim of 37.8 million as a contradiction. Both mistakes ended up under **Conflicts**, not in the answer, and both are scope errors.
-- **Source quality isn't scored.** The prompts prefer official sources, but nothing in the code ranks sources by authority. Tavily's relevance score isn't a reliability score. In the NVIDIA run a Reddit post was cited next to filings coverage, and in the Microsoft run an aggregator profile was the only support for the revenue figure.
-- **Claims aren't always atomic.** In the NVIDIA run the model packed revenue, period and two growth rates into one claim, so a source that confirmed only part of it didn't count as support.
-- **Only sources read for the answer are checked.** That's up to ten per run. Other retrieved results are listed but not verified.
-- **Snippets lose structure.** Tables and infoboxes arrive flattened, so a number can lose its label.
-- **No accuracy benchmark yet.** The runs above are examples, not measured accuracy.
+- **The checker is a model, and by default the same one that writes the answer.** A verdict is the model's judgment over passages it was shown, tied to passage IDs that must exist. It isn't proof. The local NLI checker is an alternative, but its passage selection hasn't been validated on the current pipeline.
+- **The answer is not filtered.** In the default mode a claim that fails the check stays in the answer and is flagged under it. Use `supported_only` to drop it.
+- **Only fetched pages are checked.** Claims are checked against the pages they cite and pages the agent already read. Other sources read for the answer are listed but not checked.
+- **Extracted pages can be incomplete.** Tavily's Markdown can flatten tables or drop rows, and very long pages are cut at whole units after 200,000 characters. The parser keeps every cell it receives and marks uncertain table headers, but it can't restore what the extractor left out.
+- **Source quality isn't scored.** The prompts prefer official and primary sources, but nothing ranks sources by authority.
+- **No accuracy results yet.** See [Evaluation](#evaluation).
 - **One run at a time.** The API serves one run at a time. There's no conversational follow-up and no resume after a crash, even though checkpoints are saved.
 - **The web changes.** Answers depend on what the web says when you ask. The optional replay cache is keyed by query only.
+- Several limits, such as the window size and the number of passages per source, are documented defaults that haven't been tuned.
 
-## What's next
-
-- Train a small, separate verifier on licensed, human-labeled claim-evidence data, so the model that writes the answer doesn't grade itself.
-- Evaluate on a fixed question set against a single-search baseline using frozen evidence: answer support, abstention, conflicts, latency and cost.
-- Store claim-level results (claim, source, verdict, model, configuration) for error analysis.
-
-## Judging criteria map
+## Hackathon judging criteria
 
 | Criterion | Weight | Where to look |
 |---|---|---|
-| Sourced and verifiable answers | 30% | [Example](#example), the claim checks in the demo, [Limitations](#limitations) |
+| Sourced and verifiable answers | 30% | [What you get](#what-you-get), [How it works](#how-it-works) |
 | Works end to end | 25% | [Run it](#run-it), demo video |
-| Usefulness | 20% | [The problem](#the-problem) |
+| Usefulness | 20% | [What you get](#what-you-get) |
 | Agent design | 15% | [How it works](#how-it-works), [Trace and observability](#trace-and-observability) |
-| Use of Token Factory and Tavily | 10% | [Required services](#required-services) |
+| Use of Token Factory and Tavily | 10% | [How it works](#how-it-works), [Evaluation](#evaluation) |
 
 ## License
 
-Groundmark's code is released under the [MIT License](LICENSE). Models, web pages and API services are subject to their own terms. Groundmark isn't affiliated with NVIDIA, Nebius, Tavily or ODSC.
+Groundmark's code is released under the [MIT License](LICENSE). Models, datasets, web pages and API services are subject to their own terms. Groundmark isn't affiliated with NVIDIA, Nebius, Tavily, Google, MiniMax or ODSC.

@@ -7,7 +7,11 @@ A0  no search: the generator answers from its own knowledge (diagnostic only)
 A1  one search whose query is the request text, then optional extraction (baseline)
 A2  one search whose query the agent writes, then optional extraction (rephrasing)
 A3  the agent loop with up to three searches (iteration)
-A4  the FRAMES reference Wikipedia pages, extracted and ranked (retrieval upper bound)
+A4  the FRAMES reference Wikipedia pages, extracted and ranked (diagnostic)
+
+The arms follow different trajectories, so a paired difference compares two policies end to
+end; it does not by itself attribute the gap to one component. A4 is not an upper bound: its
+evidence is a few ranked windows of each reference page, and other pages can also answer.
 """
 
 import ast
@@ -43,7 +47,7 @@ ARM_LABELS = {
     "A1": "one search, request text as query",
     "A2": "one search, agent-written query",
     "A3": "agent loop, up to three searches",
-    "A4": "reference pages (oracle)",
+    "A4": "reference Wikipedia pages",
 }
 COMMON = {
     "answer_mode": "synthesized",

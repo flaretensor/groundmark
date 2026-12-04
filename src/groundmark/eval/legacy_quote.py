@@ -1,4 +1,4 @@
-"""The frozen H7 hosted DRUID benchmark protocol."""
+"""The frozen quote-gated protocol of the hosted DRUID checker benchmark (commit 4c4fa12)."""
 
 import json
 import unicodedata

@@ -244,7 +244,7 @@ class NebiusVerifier:
                 SYSTEM,
                 prompt,
                 thinking=True,
-                # PROVISIONAL: H7's verifier temperature preserves the stance protocol.
+                # Provisional: the temperature of the earlier stance protocol, kept for comparability.
                 temperature=0.2,
                 model=self.calls.settings.resolved_checker_model,
             )

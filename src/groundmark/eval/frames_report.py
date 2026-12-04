@@ -10,12 +10,12 @@ import numpy as np
 from groundmark.eval.frames import ARM_LABELS, ARMS, ROOT
 from groundmark.sources import private_json
 
-# (treatment, comparison): what the difference isolates.
+# (treatment, comparison): the policies each paired difference compares.
 CONTRASTS = (
     ("A3", "A1", "agent loop vs single search with the request text"),
     ("A2", "A1", "agent-written query vs request text, one search each"),
     ("A3", "A2", "iteration: up to three searches vs one agent-written search"),
-    ("A4", "A3", "retrieval headroom: reference pages vs agent loop"),
+    ("A4", "A3", "reference pages vs agent loop"),
     ("A1", "A0", "search vs no search"),
 )
 RESAMPLES = 10_000
@@ -175,7 +175,7 @@ def summarize(rows: list[dict]) -> dict:
         },
         "correct_rate_by_reasoning_type": by_type,
         "paired": {
-            f"{treatment}-{comparison}": {"isolates": label} | paired(rows, treatment, comparison)
+            f"{treatment}-{comparison}": {"compares": label} | paired(rows, treatment, comparison)
             for treatment, comparison, label in CONTRASTS
             if treatment in arms and comparison in arms
         },

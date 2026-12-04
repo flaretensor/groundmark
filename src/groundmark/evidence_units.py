@@ -16,7 +16,7 @@ PAGE_CHAR_LIMIT = 200_000
 # PROVISIONAL: storage bound on raw Markdown per revision, about 3x the longest page seen
 # in the 15-page Tavily Extract sample (315,366 characters); bounds memory, not evidence.
 RAW_CHAR_LIMIT = 1_048_576
-WINDOW_CHARS = 1200  # PROVISIONAL: inherited from H7, unjustified, debt
+WINDOW_CHARS = 1200  # Provisional: carried over from the snippet-era pipeline; not tuned
 
 UnitType = Literal["heading", "paragraph", "list_item", "table_row", "table_caption", "block"]
 HeaderStatus = Literal["gfm", "inferred", "unknown", "width_mismatch"]
