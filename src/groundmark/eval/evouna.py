@@ -24,7 +24,7 @@ from groundmark.eval.hosted_checker import FATAL, CachedPair, digest, projected_
 from groundmark.eval.judge import SYSTEM, AnswerJudge, live_judge
 from groundmark.eval.mlflow_log import log_metrics_artifact
 from groundmark.eval.runner import COMBINED, ROOT, stage_lock
-from groundmark.pricing import JUDGE_MODEL, NANOS_PER_DOLLAR, PRICES
+from groundmark.pricing import JUDGE_MODEL, LEGACY_JUDGE_MODEL, NANOS_PER_DOLLAR, PRICES
 from groundmark.providers import ProviderFailure
 from groundmark.sources import private_json
 
@@ -98,7 +98,9 @@ def selected_pairs(strata: dict, n: int) -> list[Pair]:
 
 def stage_name(judge_model: str = JUDGE_MODEL, probe: int = 0) -> str:
     """Each judge model and probe has its own stage, so caps and receipts never mix."""
-    name = STAGE if judge_model == JUDGE_MODEL else f"{STAGE}-{judge_model.replace('/', '--')}"
+    # The original judge keeps the unsuffixed stage that holds its earlier receipts.
+    legacy = judge_model == LEGACY_JUDGE_MODEL
+    name = STAGE if legacy else f"{STAGE}-{judge_model.replace('/', '--')}"
     return f"{name}-probe" if probe else name
 
 
@@ -344,7 +346,7 @@ def run_validation(
         "preflight_pairs": PREFLIGHT,
         "initial_n": N_PER_STRATUM,
     }
-    if judge_model != JUDGE_MODEL or probe:
+    if judge_model != LEGACY_JUDGE_MODEL or probe:
         # The gpt-oss-120b run predates this setting and was graded with 1,024 tokens.
         config["max_output_tokens"] = 8192
     if probe:

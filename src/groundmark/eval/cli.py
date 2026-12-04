@@ -63,6 +63,12 @@ def main(argv: list[str] | None = None) -> None:
             frames.add_argument("--arms", default="A0,A1,A2,A3,A4")
             frames.add_argument("--limit", type=int)
             frames.add_argument("--resume", action="store_true")
+        else:
+            frames.add_argument(
+                "--regrade",
+                action="store_true",
+                help="grade answers again when existing grades came from another judge model",
+            )
     frames_report = commands.add_parser("frames-report")
     frames_report.add_argument("--stage", choices=STAGES, required=True)
     frames_report.add_argument("--mlflow-uri")
@@ -153,7 +159,7 @@ def _frames(args) -> None:
         from groundmark.eval.judge import judge_stage, live_judge
 
         with live_judge(settings, ledger) as judge:
-            graded = judge_stage(frames.ROOT / args.stage, judge)
+            graded = judge_stage(frames.ROOT / args.stage, judge, regrade=args.regrade)
         pending = sum(
             1
             for path in (frames.ROOT / args.stage).glob("*.json")

@@ -179,6 +179,7 @@ def summarize(rows: list[dict]) -> dict:
             for treatment, comparison, label in CONTRASTS
             if treatment in arms and comparison in arms
         },
+        "judge_models": sorted({row["judge_model"] for row in rows if row.get("judge_model")}),
         "grader_templates": {
             arm["grader_template"]: arm["grader_sha256"]
             for row in rows
@@ -214,6 +215,6 @@ def report(stage: str, root: Path = ROOT, mlflow_uri: str = "") -> dict:
                 metrics[f"{name}.discordance"] = result["discordance"]
         params = {
             f"grader.{key}.sha256": value for key, value in summary["grader_templates"].items()
-        }
+        } | {"judge_models": ",".join(summary["judge_models"])}
         log_metrics_artifact(mlflow_uri, f"groundmark-frames-{stage}", path, params, metrics)
     return summary

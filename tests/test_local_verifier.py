@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from groundmark.evidence_units import make_revision
 from groundmark.local_verifier import LocalNLIVerifier
 from groundmark.models import Claim, Source
-from groundmark.pricing import JUDGE_MODEL, MODEL, PRICES
+from groundmark.pricing import JUDGE_MODEL, LEGACY_JUDGE_MODEL, MODEL, PRICES
 from groundmark.verification import VerificationEvidence
 
 
@@ -39,5 +39,6 @@ def test_refs_resolve_units_overlapping_highest_scoring_span(settings):
 def test_model_registry_prices(settings):
     assert settings.model == MODEL
     assert settings.resolved_checker_model == MODEL
-    assert settings.judge_model == JUDGE_MODEL
-    assert PRICES[JUDGE_MODEL].cost(1000, 500, 1000) == 450_000
+    assert settings.judge_model == JUDGE_MODEL == "MiniMaxAI/MiniMax-M3.1-Flash"
+    assert PRICES[JUDGE_MODEL].cost(1000, 500, 1000) == 315_000
+    assert PRICES[LEGACY_JUDGE_MODEL].cost(1000, 500, 1000) == 450_000

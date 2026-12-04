@@ -169,6 +169,7 @@ def test_arms_run_independently_resume_and_grade(settings, tmp_path):
     assert summary["arms"]["A3"]["correct_rate"] == 1
     assert summary["paired"]["A1-A0"]["only_treatment_correct"] == 1
     assert summary["correct_rate_by_reasoning_type"]["Temporal reasoning"]["n"] == 1
+    assert summary["judge_models"] == [settings.judge_model]
 
 
 def test_test_stage_records_plan_and_refuses_reruns(settings, tmp_path):
@@ -239,3 +240,52 @@ def test_paired_contrast_statistics():
     assert required_n(0.15, 0.30) == 103
     assert required_n(0.10, 0.25) == 194
     assert required_n(0.0, 0.3) is None
+
+
+def test_frames_judge_regrades_answers_from_another_judge_model(settings, tmp_path):
+    from groundmark.pricing import JUDGE_MODEL, LEGACY_JUDGE_MODEL
+
+    ledger = SpendLedger(
+        tmp_path / "ledger.jsonl",
+        PROTOCOL_LIMIT,
+        scope="frames-smoke",
+        scope_limit=usd_amount(0, 1),
+    )
+    stage = tmp_path / "eval" / "smoke"
+    stage.mkdir(parents=True)
+    path = stage / "q.json"
+    old = {"grade": "CORRECT", "grader_template": "simpleqa_verified", "grader_sha256": "old"}
+    row = {
+        "dataset": "frames",
+        "question": "When did the plant open?",
+        "gold": "2024",
+        "judge_model": LEGACY_JUDGE_MODEL,
+        "arms": {
+            "A0": {"answer": "2019", "abstain": False} | old,
+            "A1": {"answer": "2024", "abstain": False} | old,
+            "A2": {"answer": "", "abstain": True, "grade": None},
+        },
+    }
+    path.write_text(json.dumps(row))
+    assert settings.judge_model == JUDGE_MODEL
+    llm = ScriptedLLM(Grade=[{"grade": "B"}, {"grade": "A"}])
+    judge = AnswerJudge(settings, Credentials("", ""), ledger, llm)
+    with pytest.raises(ValueError, match="--regrade"):
+        judge_stage(stage, judge)
+    assert json.loads(path.read_bytes()) == row
+
+    assert judge_stage(stage, judge, regrade=True) == 2
+    graded = json.loads(path.read_bytes())
+    assert graded["judge_model"] == JUDGE_MODEL
+    assert [graded["arms"][arm]["grade"] for arm in ("A0", "A1", "A2")] == [
+        "INCORRECT",
+        "CORRECT",
+        None,
+    ]
+    assert graded["arms"]["A0"]["grader_sha256"] != "old"
+    (superseded,) = graded["superseded_grades"]
+    assert superseded == {"judge_model": LEGACY_JUDGE_MODEL, "arms": {"A0": old, "A1": old}}
+
+    # Grades from the current judge are kept; a repeated regrade makes no calls.
+    assert judge_stage(stage, judge, regrade=True) == 0
+    assert json.loads(path.read_bytes()) == graded

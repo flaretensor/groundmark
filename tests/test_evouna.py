@@ -153,14 +153,16 @@ def test_evouna_cached_grades_and_retries_use_persistent_ledger(settings, tmp_pa
 
 
 def test_judge_models_and_probes_have_separate_stages_and_ledgers(tmp_path):
-    from groundmark.pricing import JUDGE_CANDIDATES, JUDGE_MODEL
+    from groundmark.pricing import JUDGE_CANDIDATES, JUDGE_MODEL, LEGACY_JUDGE_MODEL
 
     names = {
         evouna.stage_name(model, probe)
-        for model in (JUDGE_MODEL, *JUDGE_CANDIDATES)
+        for model in (LEGACY_JUDGE_MODEL, *JUDGE_CANDIDATES)
         for probe in (0, 10)
     }
-    assert len(names) == 10 and evouna.stage_name() == evouna.STAGE
+    assert len(names) == 10 and evouna.stage_name(LEGACY_JUDGE_MODEL) == evouna.STAGE
+    # The new default keeps its existing candidate stage, so its completed receipts are reused.
+    assert evouna.stage_name() == f"{evouna.STAGE}-{JUDGE_MODEL.replace('/', '--')}"
     spent = validation_ledger(tmp_path, LIMIT)
     spent.reserve("run", "completion", LIMIT, LIMIT)
     fresh = validation_ledger(tmp_path, LIMIT, evouna.stage_name(JUDGE_CANDIDATES[0], 10))

@@ -95,13 +95,39 @@ def live_judge(settings: Settings, ledger: SpendLedger):
         client.close()
 
 
+def supersede_grades(path: Path, row: dict) -> None:
+    """Move grades from an earlier judge model aside so a new judge can grade the same answers."""
+    keys = ("grade", "grader_template", "grader_sha256")
+    row.setdefault("superseded_grades", []).append(
+        {
+            "judge_model": row.pop("judge_model", None),
+            "arms": {
+                name: {key: arm[key] for key in keys if key in arm}
+                for name, arm in row["arms"].items()
+                if arm["grade"] is not None
+            },
+        }
+    )
+    for arm in row["arms"].values():
+        arm["grade"] = None
+        arm.pop("grader_template", None)
+        arm.pop("grader_sha256", None)
+    private_json(path, row)
+
+
 def judge_record(
-    path: Path, row: dict, judge: AnswerJudge, *, record_usage=False
+    path: Path, row: dict, judge: AnswerJudge, *, record_usage=False, regrade=False
 ) -> tuple[int, bool]:
     (grader,) = dataset_graders(row["dataset"])
     graded = [arm for arm in row["arms"].values() if arm["grade"] in LETTERS.values()]
     if graded and row.get("judge_model") != judge.settings.judge_model:
-        raise ValueError("Existing evaluation grades use a different judge model")
+        if not regrade:
+            raise ValueError(
+                "Existing evaluation grades use a different judge model; pass --regrade "
+                "to keep them under superseded_grades and grade again"
+            )
+        supersede_grades(path, row)
+        graded = []
     known = {
         arm["answer"]: arm["grade"] for arm in graded if arm.get("grader_sha256") == grader.sha256
     }
@@ -131,7 +157,7 @@ def judge_record(
     return completed, False
 
 
-def judge_stage(directory: Path, judge: AnswerJudge) -> int:
+def judge_stage(directory: Path, judge: AnswerJudge, *, regrade=False) -> int:
     completed = 0
     with stage_lock(directory):
         paths = sorted(directory.glob("*.json"))
@@ -139,7 +165,7 @@ def judge_stage(directory: Path, judge: AnswerJudge) -> int:
             raise ValueError("No evaluation results to judge")
         for path in paths:
             row = json.loads(path.read_bytes())
-            count, stopped = judge_record(path, row, judge)
+            count, stopped = judge_record(path, row, judge, regrade=regrade)
             completed += count
             if stopped:
                 break
