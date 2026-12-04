@@ -37,9 +37,10 @@ class Settings(BaseSettings):
     max_question_chars: Annotated[int, Field(ge=1)] = MAX_QUESTION_CHARS
     # "model": the agent writes the first query; "question": the request is the first query.
     first_query: Literal["model", "question"] = "model"
-    # "supported_only": answer composed of verified claims; "synthesized": the model's
-    # cited answer, with claim checks reported alongside it when verify_claims is on.
-    answer_mode: Literal["supported_only", "synthesized"] = "supported_only"
+    # "synthesized": the model's cited answer, the form FRAMES evaluates, with each claim's
+    # check shown beside it when verify_claims is on. "supported_only": the answer is
+    # rebuilt from claims that passed the check (the hackathon submission's behavior).
+    answer_mode: Literal["supported_only", "synthesized"] = "synthesized"
     verify_claims: bool = True
     max_extract_calls: Annotated[int, Field(ge=0)] = 1
     max_tavily_credits: Annotated[int, Field(ge=0)] = 6

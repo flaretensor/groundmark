@@ -21,7 +21,7 @@ FAILURES = {
 
 def _ask_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("question")
-    parser.add_argument("--max-rounds", type=int)
+    parser.add_argument("--max-searches", "--max-rounds", dest="max_searches", type=int)
     parser.add_argument("--max-credits", type=int)
     parser.add_argument("--max-cost", type=float)
     parser.add_argument("--use-cache", action="store_true", default=None)
@@ -32,9 +32,7 @@ def _ask_arguments(parser: argparse.ArgumentParser) -> None:
 def _write_text(result: ResearchResult) -> None:
     if result.summary:
         print(result.summary)
-    if result.trace.stop_reason == "unanswerable":
-        print("This can't be known yet as of today's date.")
-    elif result.insufficient_evidence:
+    if result.insufficient_evidence:
         print("The retrieved sources don't fully answer this question.")
     for item in result.missing_information:
         print(f"- {item}")
@@ -53,7 +51,7 @@ def _write_text(result: ResearchResult) -> None:
                 print(f'    "{pair.evidence_quote}"')
     trace = result.trace
     print(
-        f"Run {trace.run_id}  {trace.stop_reason} · {len(trace.rounds)} round(s) · "
+        f"Run {trace.run_id}  {trace.stop_reason} · {len(trace.rounds)} search(es) · "
         f"{len(result.sources)} sources · {trace.total_latency_ms / 1000:.2f}s · "
         f"{trace.tavily_credits} credits · USD {trace.estimated_usd:.6f} estimated"
     )
@@ -64,7 +62,7 @@ def _write_text(result: ResearchResult) -> None:
 def _ask(args, runner=None) -> int:
     try:
         options = Options(
-            max_rounds=args.max_rounds,
+            max_searches=args.max_searches,
             max_credits=args.max_credits,
             max_cost=args.max_cost,
             use_cache=args.use_cache,

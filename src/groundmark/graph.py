@@ -590,6 +590,7 @@ def finalize(state: State, context: GraphContext) -> State:
     trace = ResearchTrace(
         run_id=calls.run_id,
         model=calls.settings.model,
+        answer_mode=calls.settings.answer_mode,
         plan_rationale=state.get("plan_rationale", ""),
         rounds=state.get("rounds", []),
         trajectory=state.get("trajectory", []),

@@ -22,10 +22,23 @@ SUBTITLE = (
 )
 HEADER_HELP = (
     "Groundmark searches the live web with Tavily. Nemotron-3.5-Super-VL on Nebius Token "
-    "Factory plans the searches, writes the answer and checks it. Answers are in English.\n\n"
-    "Groundmark checks each claim against passages from fetched pages. Open a claim to see "
-    "the passages and the checker's judgment. Only supported claims appear in the answer."
+    "Factory decides what to search and read, writes the answer and checks it. Answers are in "
+    "English.\n\n"
+    "Each claim in the answer is checked against passages from the fetched pages. Open a claim "
+    "to see the passages and the checker's judgment."
 )
+ANSWER_HELP = {
+    "synthesized": (
+        "Written by the model from the sources it read. Each number opens its source. "
+        "Claims below show what the fetched pages support."
+    ),
+    "supported_only": "Built only from claims that passed the check. Each number opens its source.",
+}
+CONFLICTS_HELP = {
+    "synthesized": "Points where sources disagree.",
+    "supported_only": "Points where sources disagree. They are shown here and kept out of the answer.",
+}
+CONTRADICTED = "A source contradicts part of this answer. Open Claims for the evidence."
 PLACEHOLDER = "Ask a question about anything on the web"
 EMPTY = "Enter a question first."
 LENGTH = f"Questions are limited to {MAX_QUESTION_CHARS:,} characters."
@@ -35,7 +48,6 @@ CONFIGURATION = (
 )
 FAILED = "Something went wrong. Try again in a moment."
 INSUFFICIENT = "The retrieved sources don't fully answer this question."
-UNANSWERABLE = "This can't be known yet as of today's date."
 NO_SOURCES = "Search returned no usable sources for this question."
 BUDGET = "Stopped early because the run budget was reached."
 TRUNCATED = "The model ran out of output tokens before finishing."
@@ -43,12 +55,12 @@ PROVIDER = "A provider request failed. The Search details tab has more."
 GAPS = "Not settled by the sources:"
 
 PROGRESS = {
-    "plan": "Planning searches…",
+    "plan": "Planning the first search…",
     "search": "Searching the web…",
-    "assess": "Checking whether the sources answer the question…",
-    "synthesize": "Writing claims from the sources…",
+    "assess": "Deciding what to do next…",
+    "extract": "Reading full pages…",
+    "synthesize": "Writing the answer…",
     "verify": "Checking each claim against the sources…",
-    "extract": "Read full pages",
     "finalize": "Finishing up…",
 }
 FOLLOW_UP = "Running a follow-up search…"
@@ -63,33 +75,37 @@ VERDICT = {
     "refutes": "Contradicts the claim",
     "not_enough_info": "Doesn't support the claim",
 }
-QUOTES = {
-    "exact": "exact quote found in the source",
-    "normalized": "quote found after normalizing spacing and punctuation",
-    "missing": "",
-    "not_applicable": "",
+UNCHECKED = {
+    "evidence_unavailable": "No page text was available for this source.",
+    "provider_error": "The checking request failed.",
+    "budget_exhausted": "The run budget ran out before this check.",
+    "parse_error": "The checker's response couldn't be read.",
+    "multiple_verdicts": "The checker returned more than one verdict.",
 }
 SCOPE = {
     "snippet": "Checked against the search snippet",
     "page": "Checked against passages from the fetched page",
 }
 STOPS = {
-    "sufficient": "the sources covered the question",
-    "max_rounds": "it reached the two-round search limit",
-    "no_new_query": "it had no new search to try",
-    "unanswerable": "the answer can't be known yet",
+    "completed": "the agent chose to finish",
+    "max_searches": "it reached the search limit",
+    "max_steps": "it reached the step limit",
+    "max_extract_calls": "it reached the page-reading limit",
     "no_sources": "search returned no usable sources",
     "budget": "the run budget was reached",
     "provider_error": "a provider request failed",
-    "completed": "it finished",
+}
+ACTIONS = {"search": "Search", "extract": "Read pages", "finish": "Finish"}
+NOT_RUN = {
+    "duplicate": "Not run: the query repeated an earlier search.",
+    "invalid": "Not run: the action was missing a query or source.",
+    "cap": "Not run: the limit for this action was reached.",
 }
 STAGES = {
-    "plan": "Plan",
-    "search": "Search",
-    "assess": "Assess",
-    "synthesize": "Write claims",
+    "decide": "Decide next step",
+    "act": "Search and read",
+    "synthesize": "Write answer",
     "verify": "Check claims",
-    "extract": "Read full pages",
     "finalize": "Finalize",
 }
 CITATION = re.compile(r"([ \t]*)\[(S[0-9]+)\]")
@@ -249,11 +265,6 @@ def _phase(slot, text: str) -> None:
 def _render_notices(result: ResearchResult, numbers: dict[str, int]) -> None:
     trace = result.trace
     kinds = {error.kind for error in trace.errors}
-    if trace.stop_reason == "unanswerable":
-        st.info(UNANSWERABLE)
-        if result.missing_information:
-            st.caption(_escape(_plain(result.missing_information[0], numbers)))
-        return
     if not result.sources and trace.stop_reason == "no_sources":
         st.info(NO_SOURCES)
     elif result.insufficient_evidence and result.sources:
@@ -286,28 +297,36 @@ def _render_claim(
             if number:
                 st.divider()
             chip = _chip(pair.source_id, sources, numbers)
+            if pair.execution_status == "invalid_reference":
+                said = {"supports": "supports", "refutes": "contradicts"}.get(pair.raw_verdict)
+                st.markdown(f"{chip} **Verdict not counted**")
+                st.markdown(_escape(_plain(pair.reason, numbers)))
+                problem = (
+                    "named no passages"
+                    if pair.reference_integrity == "missing"
+                    else "pointed to passages it wasn't shown"
+                )
+                st.caption(
+                    (
+                        f"The checker said this source {said} the claim but"
+                        if said
+                        else "The checker"
+                    )
+                    + f" {problem}, so the verdict doesn't count."
+                )
+                continue
             if pair.execution_status != "ok":
-                st.markdown(f"{chip} **Verification incomplete**")
-                st.caption(_escape(pair.execution_status.replace("_", " ")))
+                st.markdown(f"{chip} **Not checked**")
+                detail = UNCHECKED.get(pair.execution_status, pair.execution_status)
                 if pair.reason:
-                    st.markdown(_escape(_plain(pair.reason, numbers)))
+                    detail += f" Detail: {pair.reason}"
+                st.caption(_escape(detail))
                 continue
             st.markdown(f"{chip} **{VERDICT[pair.verdict]}**")
-            lowered = pair.quote_match == "missing" and pair.raw_verdict != pair.verdict
-            if pair.evidence_quote and not lowered:
+            if pair.evidence_quote:
                 st.markdown(f"> {_escape(pair.evidence_quote)}")
             st.markdown(_escape(_plain(pair.reason, numbers)))
-            if lowered:
-                said = "contradicts" if pair.raw_verdict == "refutes" else "supports"
-                st.caption(
-                    f"The checker said this source {said} the claim, but its quote isn't in "
-                    "the source text, so that verdict doesn't count."
-                )
-                if pair.evidence_quote:
-                    st.caption(f"Unverified quote: “{_escape(pair.evidence_quote)}”")
             notes = [SCOPE[pair.evidence_scope]]
-            if QUOTES[pair.quote_match]:
-                notes.append(QUOTES[pair.quote_match])
             if not pair.cited:
                 notes.append("found by cross-checking")
             st.caption(" · ".join(notes))
@@ -331,11 +350,7 @@ def _render_result(result: ResearchResult) -> None:
     sources = {source.source_id: source for source in result.sources}
     numbers = _numbers(result)
     trace = result.trace
-    st.subheader(
-        "Answer",
-        anchor=False,
-        help="Built only from claims that passed the check. Each number opens its source.",
-    )
+    st.subheader("Answer", anchor=False, help=ANSWER_HELP[trace.answer_mode])
     if result.summary:
         with st.container(key="answer_text"):
             st.markdown(_cited(result.summary, sources, numbers))
@@ -344,11 +359,15 @@ def _render_result(result: ResearchResult) -> None:
     if result.claims:
         stats.append(f"{supported} of {_plural(len(result.claims), 'claim')} supported")
     stats.append(f"{trace.total_latency_ms / 1000:.1f} s")
-    if not supported:
+    answered = bool(result.summary)
+    if not answered:
         _render_notices(result, numbers)
     with st.container(key="answer_stats"):
         st.caption(" · ".join(stats))
-    if supported:
+    if answered:
+        contradicted = any(row.status in {"refuted", "conflicting"} for row in result.claims)
+        if trace.answer_mode == "synthesized" and contradicted:
+            st.warning(CONTRADICTED)
         _render_notices(result, numbers)
 
     if result.claims:
@@ -361,11 +380,7 @@ def _render_result(result: ResearchResult) -> None:
             _render_claim(f"claim_{trace.run_id}_{index}", row, sources, numbers)
 
     if result.conflicts:
-        st.subheader(
-            "Conflicts",
-            anchor=False,
-            help="Points where sources disagree. They are shown here and kept out of the answer.",
-        )
+        st.subheader("Conflicts", anchor=False, help=CONFLICTS_HELP[trace.answer_mode])
         with st.container(key="conflicts"):
             for conflict in result.conflicts:
                 st.caption(
@@ -393,16 +408,12 @@ def _render_result(result: ResearchResult) -> None:
                 "against the sources read for the answer."
             ),
         )
-        if trace.stop_reason == "unanswerable":
-            read_status = unread_status = "Reviewed while searching"
-            st.caption(f"{len(result.sources)} reviewed while searching")
-        else:
-            read_status = "Read for the answer"
-            unread_status = "Retrieved, not read for the answer"
-            read_count = sum(source.source_id in read_ids for source in result.sources)
-            st.caption(
-                f"{read_count} read for the answer · {len(result.sources) - read_count} retrieved only"
-            )
+        read_status = "Read for the answer"
+        unread_status = "Retrieved, not read for the answer"
+        read_count = sum(source.source_id in read_ids for source in result.sources)
+        st.caption(
+            f"{read_count} read for the answer · {len(result.sources) - read_count} retrieved only"
+        )
         ordered = sorted(result.sources, key=lambda source: numbers[source.source_id])
         for index, source in enumerate(ordered):
             status = read_status if source.source_id in read_ids else unread_status
@@ -417,24 +428,36 @@ def _render_trace(result: ResearchResult | None) -> None:
         return
     trace = result.trace
     numbers = _numbers(result)
+    pages = sum(
+        len(step.result_source_ids)
+        for step in trace.trajectory
+        if step.action == "extract" and step.status == "executed"
+    )
     st.write(
-        f"{_plural(len(trace.rounds), 'search round')} · "
+        f"{_plural(len(trace.rounds), 'search')} · {_plural(pages, 'page')} read · "
         f"stopped because {STOPS.get(trace.stop_reason, trace.stop_reason)}"
     )
 
     st.subheader(
-        "Searches",
+        "Steps",
         anchor=False,
-        help="The queries sent to Tavily and the agent's decision after each round.",
+        help="Each action the agent chose, in order, with the reason it gave.",
     )
-    for number, search in enumerate(trace.rounds):
-        queries = "; ".join(f"“{_escape(query)}”" for query in search.queries)
-        added = _plural(len(search.source_ids), "new source")
-        st.markdown(f"**Round {search.round_index}** · {queries} · {added}")
-        if number < len(trace.assessments):
-            assessment = trace.assessments[number]
-            reason = _escape(_plain(assessment.stop_reason, numbers))
-            st.caption(f"{assessment.decision.capitalize()}: {reason}")
+    for number, step in enumerate(trace.trajectory, 1):
+        parts = [f"**{number}. {ACTIONS.get(step.action, step.action)}**"]
+        if step.action == "search" and step.query:
+            parts.append(f"“{_escape(step.query)}”")
+        refs = [str(numbers[ref]) for ref in step.source_ids if ref in numbers]
+        if step.action == "extract" and refs:
+            parts.append(("sources " if len(refs) > 1 else "source ") + ", ".join(refs))
+        if step.status == "executed" and step.action != "finish":
+            noun = "new source" if step.action == "search" else "page"
+            parts.append(_plural(len(step.result_source_ids), noun))
+        st.markdown(" · ".join(parts))
+        if step.status in NOT_RUN:
+            st.caption(NOT_RUN[step.status])
+        if step.rationale:
+            st.caption(_escape(_plain(step.rationale, numbers)))
 
     st.subheader("Timing", help="Wall-clock time of each stage in this run.", anchor=False)
     rows = [

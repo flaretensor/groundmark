@@ -278,6 +278,9 @@ def run_stage(
 ) -> int:
     if stage == "test" and not confirm_test:
         raise ValueError("TEST requires --confirm-test")
+    settings = runner.settings if questions else None
+    if settings and (settings.answer_mode != "supported_only" or not settings.verify_claims):
+        raise ValueError("Arms B and D need the Supported-only answer with claim checks")
     directory = root / stage
     completed = 0
     with stage_lock(directory):
@@ -378,7 +381,15 @@ def live_runner(settings: Settings, ledger: SpendLedger) -> ResearchRunner:
     if not credentials.nebius.get_secret_value() or not credentials.tavily.get_secret_value():
         raise ResearchFailure("configuration")
     return ResearchRunner(
-        settings.model_copy(update={"exclude_domains": EXCLUSIONS, "use_cache": False}),
+        # Arms B and D are defined on the Supported-only answer, whatever the product default.
+        settings.model_copy(
+            update={
+                "exclude_domains": EXCLUSIONS,
+                "use_cache": False,
+                "answer_mode": "supported_only",
+                "verify_claims": True,
+            }
+        ),
         credentials=credentials,
         ledger=ledger,
     )

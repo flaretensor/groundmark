@@ -43,17 +43,6 @@ class ActionRecord(Action):
     result_source_ids: list[str]
 
 
-class Plan(StrictOutput):
-    queries: list[str]
-    rationale: str
-
-
-class Assessment(StrictOutput):
-    decision: Literal["sufficient", "refine", "unanswerable"]
-    followup_query: str
-    stop_reason: str
-
-
 class Source(BaseModel):
     source_id: str
     url: str
@@ -210,9 +199,10 @@ class SpanRecord(BaseModel):
 class ResearchTrace(BaseModel):
     run_id: str
     model: str
+    # Traces written before the setting existed composed the answer from supported claims.
+    answer_mode: Literal["supported_only", "synthesized"] = "supported_only"
     plan_rationale: str = ""
     rounds: list[SearchRound] = Field(default_factory=list)
-    assessments: list[Assessment] = Field(default_factory=list)
     trajectory: list[ActionRecord] = Field(default_factory=list)
     stop_reason: str
     claim_status_counts: dict[str, int] = Field(default_factory=dict)
@@ -220,10 +210,8 @@ class ResearchTrace(BaseModel):
     execution_status_counts: dict[str, int] = Field(default_factory=dict)
     reference_integrity_counts: dict[str, int] = Field(default_factory=dict)
     pair_receipts: list[dict] = Field(default_factory=list)
-    quote_match_counts: dict[str, int] = Field(default_factory=dict)
     stripped_source_ids: list[str] = Field(default_factory=list)
     synthesis_source_ids: list[str] = Field(default_factory=list)
-    extraction_attempts: list[PairVerification] = Field(default_factory=list)
     extracted_source_ids: list[str] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
     stage_latency_ms: dict[str, float] = Field(default_factory=dict)

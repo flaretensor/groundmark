@@ -6,15 +6,16 @@ from mcp.server.fastmcp.exceptions import ToolError
 from pydantic import Field
 
 from groundmark.config import MAX_QUESTION_CHARS
-from groundmark.models import ClaimStatus, ConflictResult, PairVerdict, QuoteMatch
+from groundmark.models import ClaimStatus, ConflictResult, ExecutionStatus, PairVerdict
 from groundmark.research import Options, ResearchFailure, ResearchRunner
 
 
-class ToolQuote(TypedDict):
+class ToolCheck(TypedDict):
     source_id: str
     verdict: PairVerdict
-    quote: str
-    quote_match: QuoteMatch
+    execution_status: ExecutionStatus
+    reason: str
+    evidence: str
     evidence_refs: list[str]
     revision_sha256: str | None
 
@@ -23,7 +24,7 @@ class ToolClaim(TypedDict):
     id: str
     text: str
     status: ClaimStatus
-    quotes: list[ToolQuote]
+    checks: list[ToolCheck]
 
 
 class ToolSource(TypedDict):
@@ -54,10 +55,12 @@ def build_server(runner: ResearchRunner | None = None) -> FastMCP:
     @server.tool()
     async def research(
         question: Annotated[str, Field(min_length=1, max_length=MAX_QUESTION_CHARS)],
-        max_rounds: Annotated[int, Field(ge=1, le=2)] = 2,
+        max_searches: Annotated[int | None, Field(ge=1)] = None,
     ) -> ToolResult:
         try:
-            result = await to_thread.run_sync(runner.run, question, Options(max_rounds=max_rounds))
+            result = await to_thread.run_sync(
+                runner.run, question, Options(max_searches=max_searches)
+            )
         except ResearchFailure as error:
             raise ToolError(str(error)) from None
         except Exception:
@@ -71,17 +74,17 @@ def build_server(runner: ResearchRunner | None = None) -> FastMCP:
                     "id": row.claim.claim_id,
                     "text": row.claim.text,
                     "status": row.status,
-                    "quotes": [
+                    "checks": [
                         {
                             "source_id": pair.source_id,
                             "verdict": pair.verdict,
-                            "quote": pair.evidence_quote,
-                            "quote_match": pair.quote_match,
+                            "execution_status": pair.execution_status,
+                            "reason": pair.reason,
+                            "evidence": pair.evidence_quote,
                             "evidence_refs": pair.evidence_refs,
                             "revision_sha256": pair.revision_sha256,
                         }
                         for pair in row.pairs
-                        if pair.evidence_quote
                     ],
                 }
                 for row in result.claims

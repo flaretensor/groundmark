@@ -59,7 +59,7 @@ def test_mcp_in_memory_tool_listing_and_invocation(outcome):
     class Runner:
         def run(self, question, options):
             assert question == "When?"
-            assert options.max_rounds == 1
+            assert options.max_searches == 1
             return outcome
 
     async def call():
@@ -67,11 +67,14 @@ def test_mcp_in_memory_tool_listing_and_invocation(outcome):
         async with create_connected_server_and_client_session(server._mcp_server) as client:
             tools = await client.list_tools()
             assert [tool.name for tool in tools.tools] == ["research"]
-            result = await client.call_tool("research", {"question": "When?", "max_rounds": 1})
+            result = await client.call_tool("research", {"question": "When?", "max_searches": 1})
             assert not result.isError
             content = result.structuredContent
             assert content["summary"] == outcome.summary
-            assert content["claims"][0]["quotes"][0]["source_id"] == "S1"
+            check = content["claims"][0]["checks"][0]
+            assert check["source_id"] == "S1"
+            assert (check["verdict"], check["execution_status"]) == ("supports", "ok")
+            assert check["evidence"] == "The plant opened in 2024."
             assert content["conflicts"] == [outcome.conflicts[0].model_dump(mode="json")]
             assert content["missing_information"] == outcome.missing_information
             assert content["sources"][0]["url"] == "https://example.org/"

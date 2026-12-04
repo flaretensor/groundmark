@@ -66,7 +66,7 @@ def test_model_selects_extraction_before_writing_and_checking(settings):
         search=search,
         embedder=Embedder(),
         extract_node=partial(extract_evidence, reranker=Reranker()),
-    ).run("When?", Options(max_rounds=1))
+    ).run("When?", Options(max_searches=1))
     assert result.claims[0].status == "supported"
     assert result.claims[0].pairs[0].evidence_scope == "page"
     assert result.trace.extracted_source_ids == ["S1"]

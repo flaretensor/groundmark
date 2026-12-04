@@ -51,7 +51,7 @@ def test_screen_renders_claims_sources_and_trace(monkeypatch, outcome):
         "Claims",
         "Conflicts",
         "Sources",
-        "Searches",
+        "Steps",
         "Timing",
         "Usage",
     ]
@@ -84,42 +84,34 @@ def test_screen_renders_claims_sources_and_trace(monkeypatch, outcome):
     assert not any("S1" in row.value or "S2" in row.value for row in app.markdown)
     assert any(row.value == "> The plant opened in 2024." for row in app.markdown)
     assert not app.json
-    assert any(row.value == "1 search round · stopped because it finished" for row in app.markdown)
     assert any(
-        row.value.startswith("**Round 1** ·") and row.value.endswith("· 1 new source")
+        row.value == "1 search · 0 pages read · stopped because the agent chose to finish"
         for row in app.markdown
     )
+    steps = [row.value for row in app.markdown if row.value.startswith("**")]
+    assert "**1. Search** · “plant opening” · 1 new source" in steps
+    assert "**2. Finish**" in steps
+    timing = app.dataframe[0].value
+    assert list(timing["Stage"])[:2] == ["Decide next step", "Search and read"]
     assert not any(row.value.startswith("Run ") for row in app.caption)
 
 
-def test_unanswerable_shows_one_message_and_reason(outcome):
-    message = "This can't be known yet as of today's date."
-    explanation = "The 2030 prize has not been awarded yet."
-    outcome.summary = ""
-    outcome.claims = []
-    outcome.insufficient_evidence = True
-    outcome.missing_information = [explanation]
-    outcome.sources.append(outcome.sources[0].model_copy(update={"source_id": "S2"}))
-    outcome.trace.stop_reason = "unanswerable"
-    outcome.trace.synthesis_source_ids = []
-    outcome.trace.total_latency_ms = 4200
+def test_synthesized_answer_flags_contradicted_claims(outcome):
+    from groundmark.ui import ANSWER_HELP, CONTRADICTED
+
+    outcome.trace.answer_mode = "synthesized"
+    outcome.summary = "The plant opened in 2024 [S1]."
     app = AppTest.from_file(UI)
     app.session_state["result"] = outcome
     app.run()
     assert not app.exception
-    assert [item.value for item in app.info] == [message]
-    notices = [item.value for item in app.tabs[0] if item.type in {"info", "caption"}]
-    assert [value for value in notices if value in [message, explanation, "4.2 s"]] == [
-        message,
-        explanation,
-        "4.2 s",
-    ]
-    captions = [item.value for item in app.caption]
-    assert "2 reviewed while searching" in captions
-    assert sum(item.startswith("Reviewed while searching · retrieved ") for item in captions) == 2
-    assert not any(item.startswith("Retrieved, not read for the answer") for item in captions)
-    assert "Claims" not in [item.value for item in app.subheader]
-    assert app.subheader[0].value == "Answer"
+    assert app.subheader[0].proto.help == ANSWER_HELP["synthesized"]
+    assert not app.warning
+    outcome.claims[0].status = "refuted"
+    app.session_state["result"] = outcome
+    app.run()
+    assert [item.value for item in app.warning] == [CONTRADICTED]
+    assert app.markdown[0].value.startswith("The plant opened in 2024\u00a0[1](")
 
 
 def test_insufficient_evidence_precedes_zero_supported_claim_summary(outcome):
@@ -186,16 +178,27 @@ def test_favicon_ships_with_the_package():
     assert FAVICON.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
 
 
-def test_lowered_verdict_hides_quote_and_only_retrieval_date_is_shown(outcome):
+def test_uncounted_verdicts_and_only_retrieval_date_are_shown(outcome):
     pair = outcome.claims[0].pairs[0]
-    outcome.claims[0].pairs[0] = pair.model_copy(
-        update={
-            "verdict": "not_enough_info",
-            "raw_verdict": "supports",
-            "quote_match": "missing",
-            "evidence_quote": "made up ... quote",
-        }
-    )
+    outcome.claims[0].pairs = [
+        pair.model_copy(
+            update={
+                "verdict": "not_enough_info",
+                "accepted_verdict": "not_enough_info",
+                "raw_verdict": "supports",
+                "execution_status": "invalid_reference",
+                "evidence_quote": "",
+            }
+        ),
+        pair.model_copy(
+            update={
+                "source_id": "S1",
+                "execution_status": "evidence_unavailable",
+                "reason": "Extract reported a failed result",
+                "evidence_quote": "",
+            }
+        ),
+    ]
     outcome.sources[0].published_date = "Thu, 25 Jun 2026 00:00:00 GMT"
     outcome.sources[0].retrieved_at = "2026-11-20T20:48:54.506036+00:00"
     app = AppTest.from_file(UI)
@@ -203,9 +206,17 @@ def test_lowered_verdict_hides_quote_and_only_retrieval_date_is_shown(outcome):
     app.run()
     assert not app.exception
     assert not any(row.value.startswith("> ") for row in app.markdown)
+    labels = [row.value for row in app.markdown]
+    assert any(row.endswith("**Verdict not counted**") for row in labels)
+    assert any(row.endswith("**Not checked**") for row in labels)
     captions = [row.value for row in app.caption]
-    assert "Unverified quote: “made up ... quote”" in captions
-    assert any("said this source supports the claim" in row for row in captions)
+    assert any(
+        "said this source supports the claim but pointed to passages" in row for row in captions
+    )
+    assert (
+        "No page text was available for this source. Detail\\: Extract reported a failed result"
+        in captions
+    )
     assert "Read for the answer · retrieved Nov 20, 2026, 20\\:48 UTC" in captions
     assert not any("published" in row for row in captions)
     assert outcome.sources[0].published_date == "Thu, 25 Jun 2026 00:00:00 GMT"
@@ -240,3 +251,38 @@ def test_adjacent_citations_are_sorted_and_deduplicated(outcome):
     assert [int(n) for n in re.findall(r"\[([0-9]+)\]\(", second)] == [1, 2, 3]
     assert second.startswith("Second. [1](")
     assert second.endswith("\\[S9\\]")
+
+
+def test_steps_count_pages_read_and_explain_actions_that_did_not_run(outcome):
+    from groundmark.models import ActionRecord
+
+    search, finish = outcome.trace.trajectory
+    outcome.trace.trajectory = [
+        search,
+        ActionRecord(
+            action="extract",
+            query="",
+            source_ids=["S1"],
+            rationale="Read [S1] for the opening date.",
+            status="executed",
+            credits=1,
+            latency_ms=1.0,
+            result_source_ids=["S1"],
+        ),
+        search.model_copy(update={"status": "duplicate", "result_source_ids": []}),
+        finish,
+    ]
+    app = AppTest.from_file(UI)
+    app.session_state["result"] = outcome
+    app.run()
+    assert not app.exception
+    assert any(
+        row.value == "1 search · 1 page read · stopped because the agent chose to finish"
+        for row in app.markdown
+    )
+    steps = [row.value for row in app.markdown if row.value.startswith("**")]
+    assert "**2. Read pages** · source 1 · 1 page" in steps
+    assert "**3. Search** · “plant opening”" in steps
+    captions = [row.value for row in app.caption]
+    assert "Not run: the query repeated an earlier search." in captions
+    assert "Read source 1 for the opening date." in captions

@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import httpx
 from langsmith import tracing_context
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 from groundmark.analytics import append_result, pair_receipt, provenance
 from groundmark.budget import BudgetRefused, SpendLedger, usd_amount
@@ -31,7 +31,12 @@ EXAMPLES = (
 
 
 class Options(BaseModel):
-    max_rounds: Annotated[int | None, Field(ge=1)] = None
+    model_config = ConfigDict(populate_by_name=True)
+
+    # "max_rounds" is the name from the fixed plan-and-assess loop; it is still accepted.
+    max_searches: Annotated[
+        int | None, Field(ge=1, validation_alias=AliasChoices("max_searches", "max_rounds"))
+    ] = None
     max_credits: Annotated[int | None, Field(ge=0)] = None
     max_cost: Annotated[float | None, Field(ge=0)] = None
     use_cache: bool | None = None
@@ -142,7 +147,7 @@ class ResearchRunner:
         context = GraphContext(
             calls,
             self.verifier_factory(calls),
-            min(options.max_rounds or settings.max_searches, settings.max_searches),
+            min(options.max_searches or settings.max_searches, settings.max_searches),
             use_cache,
             today=datetime.now(UTC).date().isoformat(),
             page_fetcher=self.page_fetcher or TavilyPageFetcher(calls, use_cache=use_cache),

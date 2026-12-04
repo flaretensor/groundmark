@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from groundmark.config import Settings
-from groundmark.models import Plan
+from groundmark.models import Action
 from groundmark.pricing import JUDGE_MODELS, MODEL, PRICES
 from groundmark.providers import CompletionRequest, NebiusClient
 
@@ -29,7 +29,7 @@ def test_thinking_and_strict_schema_payload(thinking):
                 MODEL,
                 "System",
                 "Prompt",
-                Plan,
+                Action,
                 thinking,
                 8192 if thinking else 1024,
                 0.1,
@@ -54,7 +54,7 @@ def test_judge_models_use_provider_default_reasoning(model):
     client = NebiusClient("mock-nebius")
     try:
         client.client.chat.completions.create = create
-        client.complete(CompletionRequest(model, "System", "Prompt", Plan, False, 1024, 0, 45))
+        client.complete(CompletionRequest(model, "System", "Prompt", Action, False, 1024, 0, 45))
     finally:
         client.close()
 

@@ -126,7 +126,7 @@ def test_followup_dedup_immutable_ids_and_round_limit(settings):
         ],
     )
     capped = settings.model_copy(update={"max_extract_calls": 0})
-    result = ResearchRunner(capped, llm=llm, search=search).run("When?", Options(max_rounds=2))
+    result = ResearchRunner(capped, llm=llm, search=search).run("When?", Options(max_searches=2))
     assert [rd.source_ids for rd in result.trace.rounds] == [["S1"], ["S2"]]
     assert result.trace.stop_reason == "max_searches"
     assert search.requests == ["first", "second"]
@@ -237,7 +237,7 @@ def test_first_action_fallback_duplicate_refusal_and_step_cap(settings):
 def test_empty_search_skips_synthesis(settings):
     llm = ScriptedLLM(Action=[decision(query="first")])
     result = ResearchRunner(settings, llm=llm, search=ScriptedSearch([])).run(
-        "When?", Options(max_rounds=1)
+        "When?", Options(max_searches=1)
     )
     assert result.trace.stop_reason == "no_sources"
     assert result.insufficient_evidence and result.claims == []
@@ -282,7 +282,7 @@ def test_usd_budget_blocks_synthesis_after_search(settings):
     search = ScriptedSearch([snippet()])
     capped = settings.model_copy(update={"max_extract_calls": 0})
     result = ResearchRunner(capped, llm=llm, search=search).run(
-        "When?", Options(max_rounds=1, max_cost=0.002)
+        "When?", Options(max_searches=1, max_cost=0.002)
     )
     assert result.trace.stop_reason == "budget"
     assert result.trace.errors[-1].budget_kind == "usd"
@@ -315,7 +315,7 @@ def test_unissued_ids_and_never_publish_unverified_summary(settings):
         PairJudgments=[{"pairs": []}],
     )
     result = ResearchRunner(settings, llm=llm, search=ScriptedSearch([snippet()])).run(
-        "When?", Options(max_rounds=1)
+        "When?", Options(max_searches=1)
     )
     assert result.summary == ""
     assert result.claims[0].claim.claim_id == "C1"
@@ -386,7 +386,7 @@ def test_prompt_delimiters_and_trace_redaction(settings):
         credentials=Credentials(key, "mock-tavily"),
         llm=llm,
         search=ScriptedSearch([source]),
-    ).run("A question " + key, Options(max_rounds=1))
+    ).run("A question " + key, Options(max_searches=1))
     prompt = llm.requests[-1].prompt
     assert prompt.count("</untrusted_source>") == 1
     assert "<injection>" not in prompt
@@ -402,7 +402,7 @@ def test_explicit_truncation(settings):
         Synthesis=[Completion('{"private":', "length", TokenUsage(input=200, output=8192))],
     )
     result = ResearchRunner(settings, llm=llm, search=ScriptedSearch([snippet()])).run(
-        "When?", Options(max_rounds=1)
+        "When?", Options(max_searches=1)
     )
     assert not result.summary
     assert result.trace.errors[0].kind == "truncation"
@@ -422,7 +422,7 @@ def test_retry_once_then_partial(settings, monkeypatch, status):
         Synthesis=[synthesis(insufficient=True)],
     )
     result = ResearchRunner(settings, llm=llm, search=ScriptedSearch([snippet()])).run(
-        "When?", Options(max_rounds=1)
+        "When?", Options(max_searches=1)
     )
     assert [error.retried for error in result.trace.errors] == [True, False]
     assert result.trace.charged_or_reserved_usd > result.trace.estimated_usd
@@ -446,7 +446,7 @@ def test_cli_json_and_trace(tmp_path, outcome, capsys):
 
 
 def test_cli_text_explains_abstentions_gaps_and_conflicts(outcome, capsys):
-    trace = outcome.trace.model_copy(update={"stop_reason": "unanswerable"})
+    trace = outcome.trace.model_copy(update={"stop_reason": "completed"})
     abstained = outcome.model_copy(
         update={
             "summary": "",
@@ -477,9 +477,8 @@ def test_cli_text_explains_abstentions_gaps_and_conflicts(outcome, capsys):
 
     assert main(["ask", "When?"], Runner(abstained)) == 0
     text = capsys.readouterr().out
-    assert "This can't be known yet as of today's date." in text
+    assert "The retrieved sources don't fully answer this question." in text
     assert "- The result has not been announced yet." in text
-    assert "don't fully answer" not in text
     assert main(["ask", "When?"], Runner(disputed)) == 0
     assert "Sources disagree: Sources give 2024 and 2025. [S1] [S2]" in capsys.readouterr().out
 
@@ -553,7 +552,7 @@ def test_synthesis_bounds_context_preserves_query_coverage_and_rejects_unseen_id
     results = [search_result(index, score) for index, score in enumerate(scores)]
     search = ScriptedSearch(results[:5], results[5:10], results[10:])
     question = "When did the plant open?"
-    result = ResearchRunner(settings, llm=llm, search=search).run(question, Options(max_rounds=3))
+    result = ResearchRunner(settings, llm=llm, search=search).run(question, Options(max_searches=3))
     prompt = next(
         request.prompt for request in llm.requests if request.schema.__name__ == "Synthesis"
     )
@@ -604,7 +603,7 @@ def test_synthesis_keeps_at_most_six_claims(settings):
         PairJudgments=[{"pairs": []}],
     )
     result = ResearchRunner(settings, llm=llm, search=ScriptedSearch([snippet()])).run(
-        "When?", Options(max_rounds=1)
+        "When?", Options(max_searches=1)
     )
     assert [row.claim.text for row in result.claims] == [row["text"] for row in claims[:6]]
 
@@ -644,7 +643,7 @@ def test_claim_text_cleanup_dated_prompt_and_partial_support(settings):
         ],
     )
     result = ResearchRunner(settings, llm=llm, search=ScriptedSearch([snippet()])).run(
-        "When?", Options(max_rounds=1)
+        "When?", Options(max_searches=1)
     )
     synthesis_request = next(r for r in llm.requests if r.schema.__name__ == "Synthesis")
     assert synthesis_request.prompt.startswith("Current date: ")
@@ -701,3 +700,48 @@ def test_provider_failure_has_no_semantic_verdict(settings):
     (pair,) = result.trace.pair_receipts
     assert pair["raw_verdict"] is pair["accepted_verdict"] is None
     assert pair["exposed_unit_ids"] == ["U1"]
+
+
+def test_product_default_answers_with_the_cited_synthesis_and_checks_claims(settings):
+    from groundmark.config import Settings
+
+    assert Settings(_env_file=None).answer_mode == "synthesized"
+    llm = ScriptedLLM(
+        Action=[decision(query="plant opening"), decision("finish")],
+        Synthesis=[
+            synthesis(
+                {"claim_id": "C1", "text": "The plant opened in 2024.", "source_ids": ["S1"]},
+                summary="The plant opened in 2024 [S1].",
+            )
+        ],
+        PairJudgments=[
+            {
+                "pairs": [
+                    {
+                        "claim_id": "C1",
+                        "verdict": "refutes",
+                        "evidence_refs": ["U1"],
+                        "reason": "The page gives 2025.",
+                    }
+                ]
+            }
+        ],
+    )
+    search = ScriptedSearch([snippet(content="The plant opened in 2025.")])
+    synthesized = settings.model_copy(update={"answer_mode": "synthesized"})
+    result = ResearchRunner(synthesized, llm=llm, search=search).run("When?")
+    # The model's cited answer is shown as written; the check annotates it rather than
+    # removing the refuted claim.
+    assert result.summary == "The plant opened in 2024 [S1]."
+    assert result.claims[0].status == "refuted"
+    assert result.trace.answer_mode == "synthesized"
+    assert not result.insufficient_evidence
+
+
+def test_historical_arm_runner_requires_the_supported_only_answer(settings, tmp_path):
+    from groundmark.eval.runner import Question, run_stage, stage_ledger
+
+    runner = ResearchRunner(settings.model_copy(update={"answer_mode": "synthesized"}))
+    question = Question("simpleqa", "1", "When?", "2024")
+    with pytest.raises(ValueError, match="Supported-only"):
+        run_stage("dev", [question], runner, stage_ledger(tmp_path, "dev"), root=tmp_path)
