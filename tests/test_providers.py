@@ -2,8 +2,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from groundmark.config import Settings
 from groundmark.models import Plan
-from groundmark.pricing import MODEL
+from groundmark.pricing import JUDGE_MODELS, MODEL, PRICES
 from groundmark.providers import CompletionRequest, NebiusClient
 
 
@@ -38,6 +39,31 @@ def test_thinking_and_strict_schema_payload(thinking):
         assert result.finish_reason == "stop"
     finally:
         client.close()
+
+
+@pytest.mark.parametrize("model", JUDGE_MODELS)
+def test_judge_models_use_provider_default_reasoning(model):
+    def create(**payload):
+        assert payload["model"] == model
+        assert payload["extra_body"] is None
+        return SimpleNamespace(
+            usage=None,
+            choices=[SimpleNamespace(message=SimpleNamespace(content="{}"), finish_reason="stop")],
+        )
+
+    client = NebiusClient("mock-nebius")
+    try:
+        client.client.chat.completions.create = create
+        client.complete(CompletionRequest(model, "System", "Prompt", Plan, False, 1024, 0, 45))
+    finally:
+        client.close()
+
+
+def test_judge_candidates_are_priced_and_accepted_as_judges():
+    for model in JUDGE_MODELS:
+        assert model in PRICES
+        assert Settings(_env_file=None, judge_model=model).judge_model == model
+    assert not any("nemotron" in model.casefold() for model in JUDGE_MODELS)
 
 
 def test_tavily_search_passes_exclusions_only_when_configured():

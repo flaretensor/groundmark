@@ -10,7 +10,7 @@ from tavily import TavilyClient
 from tavily.errors import TimeoutError as TavilyTimeout
 
 from groundmark.models import TokenUsage
-from groundmark.pricing import EMBEDDING_MODEL, JUDGE_MODEL
+from groundmark.pricing import EMBEDDING_MODEL, JUDGE_MODELS
 
 NEBIUS_URL = "https://api.tokenfactory.nebius.com/v1/"
 
@@ -173,7 +173,8 @@ class NebiusClient:
         if request.thinking:
             # Keep reasoning enabled while reserving room for the structured response.
             thinking["medium_effort"] = True
-        extra = None if request.model == JUDGE_MODEL else {"chat_template_kwargs": thinking}
+        # Judges run in their provider-default reasoning mode so candidates are compared alike.
+        extra = None if request.model in JUDGE_MODELS else {"chat_template_kwargs": thinking}
         try:
             response = self.client.chat.completions.create(
                 model=request.model,

@@ -96,13 +96,19 @@ def selected_pairs(strata: dict, n: int) -> list[Pair]:
     return [strata[key][i] for i in range(n) for key in STRATA if i < len(strata[key])]
 
 
-def validation_ledger(root: Path, cap: Amount) -> SpendLedger:
+def stage_name(judge_model: str = JUDGE_MODEL, probe: int = 0) -> str:
+    """Each judge model and probe has its own stage, so caps and receipts never mix."""
+    name = STAGE if judge_model == JUDGE_MODEL else f"{STAGE}-{judge_model.replace('/', '--')}"
+    return f"{name}-probe" if probe else name
+
+
+def validation_ledger(root: Path, cap: Amount, stage: str = STAGE) -> SpendLedger:
     if not 0 < cap.nanos <= LIMIT.nanos or cap.credits:
         raise ValueError("EVOUNA requires a positive stage cap of at most $0.50 and zero credits")
     return SpendLedger(
         root / "spend_ledger.jsonl",
         COMBINED,
-        scope=STAGE,
+        scope=stage,
         scope_limit=cap,
         scope_call_limit=CALL_LIMIT,
     )
@@ -161,7 +167,12 @@ def plan_after_preflight(strata: dict, nanos: int, cap: Amount) -> int:
 
 
 def collect(
-    strata: dict, graders: tuple[Grader, ...], directory: Path, judge: AnswerJudge
+    strata: dict,
+    graders: tuple[Grader, ...],
+    directory: Path,
+    judge: AnswerJudge,
+    price=PRICE,
+    probe: int = 0,
 ) -> tuple[list[dict], dict, int, str]:
     ledger = judge.ledger
     reserved = ledger.scope_run_ids()
@@ -189,6 +200,10 @@ def collect(
         return "finished"
 
     full_sample = selected_pairs(strata, N_PER_STRATUM)
+    if probe:
+        # Compatibility probe: the first pairs of the same sample with the first template only.
+        stop = batches(iter((pair, graders[0]) for pair in full_sample[:probe]))
+        return list(recorded.values()), {}, 0, stop
     if len(full_sample) < PREFLIGHT:
         return [], {}, 0, "too_few_preflight_pairs"
     stop = batches(iter((pair, graders[0]) for pair in full_sample[:PREFLIGHT]))
@@ -196,7 +211,7 @@ def collect(
     if preflight_path.exists():
         preflight = json.loads(preflight_path.read_bytes())
     else:
-        usage = usage_summary(list(recorded.values()), PRICE)
+        usage = usage_summary(list(recorded.values()), price)
         nanos = ledger.scope_total().nanos
         sampled = len(recorded)
         preflight = {
@@ -234,10 +249,10 @@ def collect(
     return list(recorded.values()), preflight, n, stop
 
 
-def summarize(records, eligible, graders) -> dict:
+def summarize(records, eligible, graders, price=PRICE) -> dict:
     def stats(rows, universe):
         population = Counter((pair.dataset, pair.human_correct) for pair in universe)
-        return judge_metrics(rows, population, PRICE)
+        return judge_metrics(rows, population, price)
 
     names = tuple(grader.name for grader in graders)
     report = {}
@@ -263,14 +278,40 @@ def summarize(records, eligible, graders) -> dict:
     return {"templates": report, "paired_disagreements": disagreements(records, names)}
 
 
-def run_validation(cap: Amount, mlflow_uri: str, root: Path = ROOT) -> dict:
-    ledger = validation_ledger(root, cap)
+def probe_summary(records: list[dict]) -> dict:
+    graded = [row for row in records if row["grade"] in {"CORRECT", "INCORRECT", "NOT_ATTEMPTED"}]
+    return {
+        "pairs": len(records),
+        "grades": dict(Counter(str(row["grade"]) for row in records)),
+        "errors": dict(Counter(row["error"] for row in records if row.get("error"))),
+        "agrees_with_human": sum(
+            (row["grade"] == "CORRECT") == row["human_correct"] for row in graded
+        ),
+        "graded": len(graded),
+    }
+
+
+def run_validation(
+    cap: Amount,
+    mlflow_uri: str,
+    root: Path = ROOT,
+    *,
+    judge_model: str = JUDGE_MODEL,
+    probe: int = 0,
+) -> dict:
+    if judge_model not in PRICES:
+        raise ValueError(f"Unpriced judge model: {judge_model}")
+    if probe < 0:
+        raise ValueError("Probe size must be nonnegative")
+    price = PRICES[judge_model]
+    stage = stage_name(judge_model, probe)
+    ledger = validation_ledger(root, cap, stage)
     eligible = [
         pair for spec in EVOUNA for pair in eligible_pairs(Path(spec.filename).stem, spec.read())
     ]
     strata = sample_groups(eligible)
     graders = dataset_graders("evouna")
-    settings = Settings(_env_file=None, judge_model=JUDGE_MODEL, thinking_off_timeout=45)
+    settings = Settings(_env_file=None, judge_model=judge_model, thinking_off_timeout=45)
     config = {
         "dataset_files": [spec.manifest() for spec in EVOUNA],
         "templates": {grader.name: grader.sha256 for grader in graders},
@@ -282,8 +323,10 @@ def run_validation(cap: Amount, mlflow_uri: str, root: Path = ROOT) -> dict:
         "preflight_pairs": PREFLIGHT,
         "initial_n": N_PER_STRATUM,
     }
+    if probe:
+        config["probe_pairs"] = probe
     run_id = digest(json.dumps(config, sort_keys=True))[:32]
-    base = root / STAGE
+    base = root / stage
     directory = base / run_id
     with stage_lock(base):
         if any(path.is_dir() and path != directory for path in base.iterdir()):
@@ -292,9 +335,9 @@ def run_validation(cap: Amount, mlflow_uri: str, root: Path = ROOT) -> dict:
         os.environ["TAVILY_API_KEY"] = ""
         os.environ["GROUNDMARK_DISABLE_TAVILY"] = "1"
         with live_judge(settings, ledger) as judge:
-            records, preflight, n, stop = collect(strata, graders, directory, judge)
+            records, preflight, n, stop = collect(strata, graders, directory, judge, price, probe)
         usage = {
-            **usage_summary(records, PRICE),
+            **usage_summary(records, price),
             "ledger_reservations": ledger.scope_reservations(),
             "unsettled_reservations": ledger.scope_unsettled(),
             "estimated_or_reserved_usd": ledger.scope_total().nanos / NANOS_PER_DOLLAR,
@@ -315,11 +358,13 @@ def run_validation(cap: Amount, mlflow_uri: str, root: Path = ROOT) -> dict:
             },
             "stop_reason": stop,
             "usage": usage,
-            "metrics": summarize(records, eligible, graders),
+            "metrics": probe_summary(records)
+            if probe
+            else summarize(records, eligible, graders, price),
         }
         path = directory / "metrics.json"
         private_json(path, result)
-        if mlflow_uri:
+        if mlflow_uri and not probe:
             log_metrics_artifact(
                 mlflow_uri,
                 EXPERIMENT,
@@ -332,6 +377,8 @@ def run_validation(cap: Amount, mlflow_uri: str, root: Path = ROOT) -> dict:
                 },
                 {"calls": usage["calls"], "estimated_usd": usage["estimated_or_reserved_usd"]},
             )
+    if probe:
+        return {"path": str(path), "stop_reason": stop, "usage": usage, **result["metrics"]}
     return {
         "path": str(path),
         "preflight": preflight,

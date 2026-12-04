@@ -6,6 +6,7 @@ from pathlib import Path
 
 from groundmark.eval.datasets import DATASETS
 from groundmark.eval.splits import freeze
+from groundmark.pricing import JUDGE_MODEL, JUDGE_MODELS
 
 STAGES = ("smoke", "dev", "test")
 
@@ -42,6 +43,8 @@ def main(argv: list[str] | None = None) -> None:
     validate.add_argument("--live", action="store_true", required=True)
     validate.add_argument("--stage-cap-usd", type=Decimal, required=True)
     validate.add_argument("--mlflow-uri", default="")
+    validate.add_argument("--judge-model", choices=JUDGE_MODELS, default=JUDGE_MODEL)
+    validate.add_argument("--probe", type=int, default=0, help="grade only the first N pairs")
     for name in ("frames-run", "frames-judge"):
         frames = commands.add_parser(name)
         frames.add_argument("--stage", choices=STAGES, required=True)
@@ -266,7 +269,15 @@ def _evaluate(args) -> None:
 
         if not args.stage_cap_usd.is_finite() or not 0 < args.stage_cap_usd <= Decimal("0.50"):
             raise ValueError("--stage-cap-usd must be positive and at most 0.50")
-        print(json.dumps(run_validation(usd_amount(0, args.stage_cap_usd), args.mlflow_uri)))
+        if args.probe < 0:
+            raise ValueError("--probe must be nonnegative")
+        result = run_validation(
+            usd_amount(0, args.stage_cap_usd),
+            args.mlflow_uri,
+            judge_model=args.judge_model,
+            probe=args.probe,
+        )
+        print(json.dumps(result))
     elif args.command == "report":
         from groundmark.eval.report import latency_markdown, report
 

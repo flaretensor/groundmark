@@ -147,3 +147,56 @@ def test_evouna_cached_grades_and_retries_use_persistent_ledger(settings, tmp_pa
     with pytest.raises(ValueError, match="positive stage cap"):
         validation_ledger(tmp_path, Amount())
     assert all(file.stat().st_mode & 0o777 == 0o600 for file in directory.rglob("*.json"))
+
+
+def test_judge_models_and_probes_have_separate_stages_and_ledgers(tmp_path):
+    from groundmark.pricing import JUDGE_CANDIDATES, JUDGE_MODEL
+
+    names = {
+        evouna.stage_name(model, probe)
+        for model in (JUDGE_MODEL, *JUDGE_CANDIDATES)
+        for probe in (0, 10)
+    }
+    assert len(names) == 10 and evouna.stage_name() == evouna.STAGE
+    spent = validation_ledger(tmp_path, LIMIT)
+    spent.reserve("run", "completion", LIMIT, LIMIT)
+    fresh = validation_ledger(tmp_path, LIMIT, evouna.stage_name(JUDGE_CANDIDATES[0], 10))
+    assert fresh.scope_total() == Amount()
+    fresh.reserve("probe", "completion", Amount(nanos=1), LIMIT)
+
+
+def test_probe_grades_only_first_pairs_with_first_template(settings, tmp_path):
+    class Model:
+        prompts = []
+
+        def complete(self, request):
+            self.prompts.append(request.prompt)
+            return Completion('{"grade":"A"}', "stop", TokenUsage(input=5, output=1))
+
+    strata = {
+        (dataset, correct): [
+            Pair(dataset, 10 * correct + i, "fid", correct, f"{dataset} {correct} {i}?", "a", "a")
+            for i in range(5)
+        ]
+        for dataset, correct in evouna.STRATA
+    }
+    ledger = validation_ledger(tmp_path, LIMIT, "probe")
+    judge = AnswerJudge(settings, Credentials("", ""), ledger, Model())
+    graders = dataset_graders("evouna")
+    records, preflight, n, stop = evouna.collect(
+        strata, graders, tmp_path / "run", judge, evouna.PRICE, probe=6
+    )
+    assert (preflight, n, stop) == ({}, 0, "finished")
+    assert len(records) == 6 and {row["grader_template"] for row in records} == {graders[0].name}
+    expected = [pair.id for pair in evouna.selected_pairs(strata, 150)[:6]]
+    assert [row["pair_id"] for row in records] == expected
+    summary = evouna.probe_summary(records)
+    assert summary["grades"] == {"CORRECT": 6} and summary["graded"] == 6
+    assert summary["agrees_with_human"] == sum(row["human_correct"] for row in records)
+
+
+def test_validation_cli_rejects_unregistered_judge(monkeypatch):
+    monkeypatch.setattr(Credentials, "load", lambda **_: pytest.fail("credentials loaded"))
+    prefix = ["judge-validate", "--dataset", "evouna", "--live", "--stage-cap-usd", ".01"]
+    with pytest.raises(SystemExit, match="2"):
+        main(prefix + ["--judge-model", "nvidia/Nemotron-3.5-Super-VL"])
