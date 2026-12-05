@@ -289,3 +289,14 @@ def test_frames_judge_regrades_answers_from_another_judge_model(settings, tmp_pa
     # Grades from the current judge are kept; a repeated regrade makes no calls.
     assert judge_stage(stage, judge, regrade=True) == 0
     assert json.loads(path.read_bytes()) == graded
+
+
+def test_report_counts_answers_that_name_source_ids_in_prose():
+    from groundmark.eval.frames_report import arm_summary
+
+    records = [
+        {"answer": "302,971, though S21 reports 301,286.", "grade": "CORRECT"},
+        {"answer": "The Gupta Empire.", "grade": "CORRECT"},
+        {"answer": "", "abstain": True},
+    ]
+    assert arm_summary(records)["answers_naming_source_ids"] == 1

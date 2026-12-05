@@ -1,6 +1,7 @@
 """Summaries for FRAMES arm runs: correctness, cost, latency, retrieval and paired contrasts."""
 
 import json
+import re
 from collections import Counter
 from math import comb, sqrt
 from pathlib import Path
@@ -18,6 +19,8 @@ CONTRASTS = (
     ("A4", "A3", "reference pages vs agent loop"),
     ("A1", "A0", "search vs no search"),
 )
+# A source ID left in prose, such as "S21 reports", after citation markers are stripped.
+SOURCE_ID_TEXT = re.compile(r"\bS\d+\b")
 RESAMPLES = 10_000
 SEED = 42
 Z_ALPHA, Z_BETA = 1.959964, 0.841621  # two-sided alpha 0.05, power 0.8
@@ -76,6 +79,9 @@ def arm_summary(records: list[dict]) -> dict:
         "gold_acquired_recall_mean": _mean([v for v in acquired if v is not None]),
         "stop_reasons": dict(Counter(r.get("stop_reason") for r in records)),
         "flagged_questions": sum(bool(r.get("flagged_sources")) for r in records),
+        "answers_naming_source_ids": sum(
+            bool(SOURCE_ID_TEXT.search(r.get("answer") or "")) for r in records
+        ),
     }
 
 
