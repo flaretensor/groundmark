@@ -207,13 +207,14 @@ def test_unanswerable_finish_yields_zero_claims_and_explicit_gap(settings):
         Action=[decision(query="first"), decision("finish", rationale=reason)],
         Synthesis=[synthesis(summary="", insufficient=True) | {"missing_information": [reason]}],
     )
-    search = ScriptedSearch([snippet(content=reason + " " * 1200 + "outside decide excerpt")])
+    # Snippets reach the model whole up to the 5,000-character guard.
+    search = ScriptedSearch([snippet(content=reason + " text" * 1000 + " beyond the guard")])
     result = ResearchRunner(settings, llm=llm, search=search).run("Who won the 2030 award?")
 
     planning, next_action, written = llm.requests
     assert planning.prompt.startswith("Current date: ")
     assert next_action.prompt.splitlines()[0] == planning.prompt.splitlines()[0]
-    assert reason in next_action.prompt and "outside decide excerpt" not in next_action.prompt
+    assert reason in next_action.prompt and "beyond the guard" not in next_action.prompt
     assert written.schema.__name__ == "Synthesis"
     assert search.requests == ["first"] and len(result.trace.rounds) == 1
     assert [step.action for step in result.trace.trajectory] == ["search", "finish"]
@@ -421,20 +422,38 @@ def test_explicit_truncation(settings):
 
 
 @pytest.mark.parametrize("status", [429, 529])
-def test_retry_once_then_partial(settings, monkeypatch, status):
-    monkeypatch.setattr("groundmark.runtime.sleep", lambda _: None)
+def test_retry_twice_with_backoff_then_partial(settings, monkeypatch, status):
+    waits = []
+    monkeypatch.setattr("groundmark.runtime.sleep", waits.append)
     llm = ScriptedLLM(
-        Action=[ProviderFailure.http("nebius", status), ProviderFailure.http("nebius", status)],
+        Action=[ProviderFailure.http("nebius", status)] * 3,
         Synthesis=[synthesis(insufficient=True)],
     )
     result = ResearchRunner(settings, llm=llm, search=ScriptedSearch([snippet()])).run(
         "When?", Options(max_searches=1)
     )
-    assert [error.retried for error in result.trace.errors] == [True, False]
+    assert [error.retried for error in result.trace.errors] == [True, True, False]
+    assert 0.375 <= waits[0] <= 0.5 and 0.75 <= waits[1] <= 1.0
     assert result.trace.charged_or_reserved_usd > result.trace.estimated_usd
     assert result.sources == []
     assert result.trace.stop_reason == "provider_error"
-    assert len(llm.requests) == 2
+    assert len(llm.requests) == 3
+
+
+@pytest.mark.parametrize(("retry_after", "waits"), [(3.0, [3.0]), (121.0, [])])
+def test_retry_after_is_honored_up_to_two_minutes(settings, monkeypatch, retry_after, waits):
+    slept = []
+    monkeypatch.setattr("groundmark.runtime.sleep", slept.append)
+    llm = ScriptedLLM(
+        Action=[ProviderFailure.http("nebius", 429, retry_after), decision(query="first")],
+        ExtractOrFinishAction=[decision("finish")],
+        Synthesis=[synthesis(insufficient=True)],
+    )
+    ResearchRunner(settings, llm=llm, search=ScriptedSearch([snippet()])).run(
+        "When?", Options(max_searches=1)
+    )
+    assert slept[: len(waits)] == waits
+    assert len([r for r in llm.requests if r.schema.__name__ == "Action"]) == 1 + len(waits)
 
 
 def test_cli_json_and_trace(tmp_path, outcome, capsys):
@@ -551,7 +570,7 @@ def test_synthesis_bounds_context_preserves_query_coverage_and_rejects_unseen_id
         content = [text, answers["S2"][1]][index] if index < 2 else f"Source {index}."
         return snippet(
             url=f"https://example.org/{index}",
-            content=content + " " + "text " * 300 + "omitted",
+            content=content + " " + "text " * 1000 + "omitted",
         ) | {"score": score}
 
     scores = [0.95, 0.94, 0.93, 0.92, 0.8, 0.91, 0.9, 0.85, 0.84, 0.83, 0.82, 0.7]

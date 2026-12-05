@@ -126,7 +126,7 @@ def _get_sources(state: State) -> list[Source]:
     return [Source.model_validate(source) for source in state.get("sources", [])]
 
 
-def _source_prompt(sources: list[Source], context: GraphContext, limit: int | None = None) -> str:
+def _source_prompt(sources: list[Source], context: GraphContext) -> str:
     return "\n".join(
         untrusted_source(
             row.source_id,
@@ -135,7 +135,7 @@ def _source_prompt(sources: list[Source], context: GraphContext, limit: int | No
             published_date=row.published_date or "",
             content="\n\n".join(
                 [
-                    row.evidence_text(limit),
+                    row.evidence_text(),
                     *(
                         context.question_parts.get(row.source_id, [])
                         if row.page_retrieved_at
@@ -217,7 +217,7 @@ def decide(state: State, context: GraphContext) -> State:
             ensure_ascii=False,
         )
         + "\n"
-        + _source_prompt(_synthesis_sources(sources), context, limit=1200)
+        + _source_prompt(_synthesis_sources(sources), context)
     )
     try:
         schema = ExtractOrFinishAction if search_unavailable else Action
@@ -312,6 +312,8 @@ def _replay(path: Path, context: GraphContext, query: str) -> tuple[SearchRespon
         if context.safe(original_url) != original_url:
             continue
         # The cache keeps the historical key names so earlier replay entries stay readable.
+        # A Tavily snippet is up to three chunks of about 500 characters (basic search docs) and
+        # reaches the model whole; the 5,000-character cut only guards against an abnormal one.
         items.append(
             {
                 "url": original_url,
@@ -440,7 +442,7 @@ def synthesize(state: State, context: GraphContext) -> State:
     picked_ids = [source.source_id for source in picked]
     prompt = (
         f"Current date: {context.today}\nQuestion: {state['question']}\n"
-        f"{_source_prompt(picked, context, limit=1200)}"
+        f"{_source_prompt(picked, context)}"
     )
     try:
         output = context.calls.structured(

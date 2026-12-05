@@ -2,6 +2,7 @@ import json
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
+from random import random
 from threading import Lock
 from time import sleep
 from typing import TypeVar, cast
@@ -37,6 +38,21 @@ GENERATOR_MAX_TOKENS = 16_384
 # The judge candidates were compared with an 8,192-token ceiling at temperature 0; keeping both
 # means the measured agreement still describes the configured judge.
 JUDGE_MAX_TOKENS = 8_192
+# Retry schedule of the OpenAI Python SDK, which Nebius's rate-limit guide relies on for busy
+# endpoints ("retry with exponential backoff and random jitter"): up to two retries, waits of
+# 0.5 s doubling to at most 8 s, each shortened by up to 25% at random, and a server's Retry-After
+# honored up to two minutes. Tavily's rate-limit guide likewise says to wait the Retry-After
+# value when a response includes one.
+MAX_RETRIES = 2
+INITIAL_RETRY_DELAY = 0.5
+MAX_RETRY_DELAY = 8.0
+MAX_RETRY_AFTER = 120.0
+
+
+def retry_delay(retry_index: int, retry_after: float | None) -> float:
+    if retry_after is not None and 0 < retry_after <= MAX_RETRY_AFTER:
+        return retry_after
+    return min(INITIAL_RETRY_DELAY * 2**retry_index, MAX_RETRY_DELAY) * (1 - 0.25 * random())
 
 
 @dataclass
@@ -101,7 +117,8 @@ class Calls:
         usage_of: Callable[[T], tuple[Amount, TokenUsage | None, str | None]],
         model: str | None = None,
     ) -> T:
-        for attempt in (1, 2):
+        delay = 0.0
+        for attempt in range(1, MAX_RETRIES + 2):
             with self.telemetry.span(
                 f"{provider}.{operation}",
                 **{
@@ -154,7 +171,8 @@ class Calls:
                         isinstance(error, ProviderFailure)
                         and error.retryable
                         and (self.retry_statuses is None or error.status in self.retry_statuses)
-                        and attempt == 1
+                        and attempt <= MAX_RETRIES
+                        and (error.retry_after is None or error.retry_after <= MAX_RETRY_AFTER)
                     )
                     self.error(stage, error, retried=retry)
                     span.set_status(Status(StatusCode.ERROR))
@@ -163,7 +181,8 @@ class Calls:
                     )
                     if not retry:
                         raise
-            sleep(0.5)
+                    delay = retry_delay(attempt - 1, error.retry_after)
+            sleep(delay)
         raise AssertionError("Unreachable request retry state")
 
     def structured(

@@ -1,4 +1,5 @@
 import json
+import math
 import os
 from dataclasses import dataclass
 from typing import Protocol
@@ -15,19 +16,44 @@ from groundmark.pricing import EMBEDDING_MODEL, JUDGE_MODELS
 NEBIUS_URL = "https://api.tokenfactory.nebius.com/v1/"
 
 
+def retry_after_seconds(headers) -> float | None:
+    """The server-directed wait in seconds, read as the OpenAI Python SDK reads it."""
+    if headers is None:
+        return None
+    for header, divisor in (("retry-after-ms", 1000), ("retry-after", 1)):
+        value = headers.get(header)
+        if value is None:
+            continue
+        try:
+            delay = float(value) / divisor
+        except ValueError:
+            continue
+        return delay if math.isfinite(delay) else None
+    return None
+
+
 class ProviderFailure(Exception):
-    def __init__(self, provider: str, kind: str, status: int | None = None):
+    def __init__(
+        self,
+        provider: str,
+        kind: str,
+        status: int | None = None,
+        retry_after: float | None = None,
+    ):
         super().__init__(kind)
         self.provider = provider
         self.kind = kind
         self.status = status
+        self.retry_after = retry_after
 
     @property
     def retryable(self) -> bool:
         return self.kind in {"rate_limit", "overloaded", "timeout"}
 
     @classmethod
-    def http(cls, provider: str, status: int) -> "ProviderFailure":
+    def http(
+        cls, provider: str, status: int, retry_after: float | None = None
+    ) -> "ProviderFailure":
         kinds = {
             401: "auth",
             403: "forbidden",
@@ -37,7 +63,8 @@ class ProviderFailure(Exception):
             434: "unsupported_fetch",
             529: "overloaded",
         }
-        return cls(provider, kinds.get(status, "server" if status >= 500 else "request"), status)
+        kind = kinds.get(status, "server" if status >= 500 else "request")
+        return cls(provider, kind, status, retry_after)
 
 
 @dataclass(frozen=True)
@@ -198,7 +225,9 @@ class NebiusClient:
         except openai.APITimeoutError:
             raise ProviderFailure("nebius", "timeout") from None
         except openai.APIStatusError as error:
-            raise ProviderFailure.http("nebius", error.status_code) from None
+            raise ProviderFailure.http(
+                "nebius", error.status_code, retry_after_seconds(error.response.headers)
+            ) from None
         except openai.APIError:
             raise ProviderFailure("nebius", "connection") from None
 
@@ -224,7 +253,9 @@ class NebiusClient:
         except openai.APITimeoutError:
             raise ProviderFailure("nebius", "timeout") from None
         except openai.APIStatusError as error:
-            raise ProviderFailure.http("nebius", error.status_code) from None
+            raise ProviderFailure.http(
+                "nebius", error.status_code, retry_after_seconds(error.response.headers)
+            ) from None
         except openai.APIError:
             raise ProviderFailure("nebius", "connection") from None
         ordered = sorted(response.data, key=lambda item: item.index)
@@ -250,7 +281,9 @@ class TavilySearchClient:
     def _check_status(response, **_):
         if response.status_code >= 400:
             response.close()
-            raise ProviderFailure.http("tavily", response.status_code)
+            raise ProviderFailure.http(
+                "tavily", response.status_code, retry_after_seconds(response.headers)
+            )
         return response
 
     @staticmethod

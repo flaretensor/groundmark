@@ -178,3 +178,12 @@ def test_search_result_requires_only_url():
     assert SearchResult.coerce(legacy) == SearchResult(
         "https://a.org/", snippet="S", published_at="2030-01-01"
     )
+
+
+def test_retry_after_header_is_read_in_seconds():
+    from groundmark.providers import retry_after_seconds
+
+    assert retry_after_seconds({"retry-after": "2"}) == 2.0
+    assert retry_after_seconds({"retry-after-ms": "1500", "retry-after": "9"}) == 1.5
+    assert retry_after_seconds({"retry-after": "Wed, 21 Oct 2015 07:28:00 GMT"}) is None
+    assert retry_after_seconds({}) is None and retry_after_seconds(None) is None
