@@ -48,8 +48,9 @@ class CompletionRequest:
     schema: type[BaseModel]
     thinking: bool
     max_tokens: int
-    temperature: float
+    temperature: float | None
     timeout: float
+    top_p: float | None = None
 
     def response_format(self) -> dict:
         return {
@@ -175,6 +176,12 @@ class NebiusClient:
             thinking["medium_effort"] = True
         # Judges run in their provider-default reasoning mode so candidates are compared alike.
         extra = None if request.model in JUDGE_MODELS else {"chat_template_kwargs": thinking}
+        # Unset sampling values fall back to the provider's defaults for the model.
+        sampling = {
+            key: value
+            for key, value in (("temperature", request.temperature), ("top_p", request.top_p))
+            if value is not None
+        }
         try:
             response = self.client.chat.completions.create(
                 model=request.model,
@@ -184,9 +191,9 @@ class NebiusClient:
                 ],
                 response_format=request.response_format(),
                 max_completion_tokens=request.max_tokens,
-                temperature=request.temperature,
                 timeout=request.timeout,
                 extra_body=extra,
+                **sampling,
             )
         except openai.APITimeoutError:
             raise ProviderFailure("nebius", "timeout") from None

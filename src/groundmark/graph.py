@@ -444,7 +444,7 @@ def synthesize(state: State, context: GraphContext) -> State:
     )
     try:
         output = context.calls.structured(
-            "synthesize", Synthesis, SYNTHESIS_SYSTEM, prompt, thinking=True, temperature=0.6
+            "synthesize", Synthesis, SYNTHESIS_SYSTEM, prompt, thinking=True
         )
     except BudgetRefused:
         return {"stop_reason": "budget", "synthesis_sources": picked_ids}

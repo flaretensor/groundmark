@@ -286,7 +286,9 @@ def test_usd_budget_blocks_synthesis_after_search(settings):
     search = ScriptedSearch([snippet()])
     capped = settings.model_copy(update={"max_extract_calls": 0})
     result = ResearchRunner(capped, llm=llm, search=search).run(
-        "When?", Options(max_searches=1, max_cost=0.002)
+        # Between the decide call's worst case (about $0.0154) and synthesis's (about $0.0162).
+        "When?",
+        Options(max_searches=1, max_cost=0.0158),
     )
     assert result.trace.stop_reason == "budget"
     assert result.trace.errors[-1].budget_kind == "usd"
@@ -610,6 +612,21 @@ def test_synthesis_keeps_every_claim(settings):
         "When?", Options(max_searches=1)
     )
     assert [row.claim.text for row in result.claims] == [row["text"] for row in claims]
+
+
+def test_generator_calls_use_the_model_card_sampling(settings):
+    llm = ScriptedLLM(
+        Action=[decision(query="first")],
+        ExtractOrFinishAction=[decision("finish")],
+        Synthesis=[synthesis({"claim_id": "C1", "text": "Claim.", "source_ids": ["S1"]})],
+        PairJudgments=[{"pairs": []}],
+    )
+    ResearchRunner(settings, llm=llm, search=ScriptedSearch([snippet()])).run(
+        "When?", Options(max_searches=1)
+    )
+    assert llm.requests
+    for request in llm.requests:
+        assert (request.temperature, request.top_p, request.max_tokens) == (1.0, 0.95, 16_384)
 
 
 def test_claim_text_cleanup_dated_prompt_and_partial_support(settings):

@@ -136,7 +136,9 @@ class LegacyQuoteVerifier:
                 SYSTEM,
                 prompt,
                 thinking=True,
+                # The archived DRUID checker protocol: keep its sampling and output ceiling.
                 temperature=0.2,
+                max_tokens=8192,
                 model=self.calls.settings.resolved_checker_model,
             )
             counts = Counter(pair.claim_id for pair in answer.pairs)

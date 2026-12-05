@@ -59,6 +59,30 @@ def test_judge_models_use_provider_default_reasoning(model):
         client.close()
 
 
+@pytest.mark.parametrize(("temperature", "top_p"), [(1.0, 0.95), (0, None), (None, None)])
+def test_unset_sampling_values_are_left_to_the_provider(temperature, top_p):
+    def create(**payload):
+        assert payload.get("temperature") == temperature
+        assert payload.get("top_p") == top_p
+        assert ("temperature" in payload) == (temperature is not None)
+        assert ("top_p" in payload) == (top_p is not None)
+        return SimpleNamespace(
+            usage=None,
+            choices=[SimpleNamespace(message=SimpleNamespace(content="{}"), finish_reason="stop")],
+        )
+
+    client = NebiusClient("mock-nebius")
+    try:
+        client.client.chat.completions.create = create
+        client.complete(
+            CompletionRequest(
+                MODEL, "System", "Prompt", Action, True, 16_384, temperature, 90, top_p
+            )
+        )
+    finally:
+        client.close()
+
+
 def test_judge_candidates_are_priced_and_accepted_as_judges():
     for model in JUDGE_MODELS:
         assert model in PRICES

@@ -254,7 +254,6 @@ class ClosedBook:
                 CLOSED_BOOK_SYSTEM,
                 prompt,
                 thinking=True,
-                temperature=0.6,
             )
             answer = plain_claim_text(self.credentials.redact(output.answer))
         except ProviderFailure as error:

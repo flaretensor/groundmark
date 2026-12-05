@@ -66,6 +66,7 @@ class AnswerJudge:
                 search_client=None,
                 retry_statuses=self.retry_statuses,
             )
+            # Temperature 0 is the setting under which the judge candidates were compared.
             response = calls.structured(
                 "judge", Grade, SYSTEM, prompt, model=self.settings.judge_model, temperature=0
             )

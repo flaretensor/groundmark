@@ -12,7 +12,7 @@ from pydantic import BaseModel, ValidationError
 from groundmark.budget import Amount, BudgetRefused, SpendLedger
 from groundmark.config import Credentials, Settings
 from groundmark.models import Progress, ResearchError, TokenUsage
-from groundmark.pricing import EMBEDDING_MODEL, JUDGE_MODELS, PRICES
+from groundmark.pricing import EMBEDDING_MODEL, JUDGE_MODELS, MODEL, PRICES
 from groundmark.providers import (
     CompletionRequest,
     Embedder,
@@ -28,6 +28,15 @@ from groundmark.telemetry import RunTelemetry
 
 T = TypeVar("T")
 Output = TypeVar("Output", bound=BaseModel)
+
+# NVIDIA's model card for Nemotron-3.5-Super-VL recommends temperature 1.0 and top_p 0.95 for
+# text, and its request examples allow 16,384 output tokens. The ceiling guards against runaway
+# generation and bounds the reserved worst case; it is not a target length.
+RECOMMENDED_SAMPLING = {MODEL: (1.0, 0.95)}
+GENERATOR_MAX_TOKENS = 16_384
+# The judge candidates were compared with an 8,192-token ceiling at temperature 0; keeping both
+# means the measured agreement still describes the configured judge.
+JUDGE_MAX_TOKENS = 8_192
 
 
 @dataclass
@@ -165,27 +174,33 @@ class Calls:
         prompt: str,
         *,
         thinking: bool = False,
-        temperature: float = 0.1,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
         model: str | None = None,
     ) -> Output:
         resolved = model or self.settings.model
+        judge = resolved in JUDGE_MODELS
         # Judges run in their provider-default mode, where most reason before answering, so they
-        # get the reasoning-call output ceiling and timeout. The ceiling guards against runaway
-        # generation and bounds the reserved worst case; it must not cut off normal judgments.
-        reasoning = thinking or resolved in JUDGE_MODELS
+        # get the reasoning-call timeout.
+        reasoning = thinking or judge
+        if temperature is None:
+            temperature, top_p = RECOMMENDED_SAMPLING.get(resolved, (None, None))
+        else:
+            top_p = None
         request = CompletionRequest(
             model=resolved,
             system=system,
             prompt=prompt,
             schema=schema,
             thinking=thinking,
-            max_tokens=8192 if reasoning else 1024,
+            max_tokens=max_tokens or (JUDGE_MAX_TOKENS if judge else GENERATOR_MAX_TOKENS),
             temperature=temperature,
             timeout=(
                 self.settings.thinking_on_timeout
                 if reasoning
                 else self.settings.thinking_off_timeout
             ),
+            top_p=top_p,
         )
         price = PRICES[request.model]
         worst_case = Amount(nanos=price.cost(request.estimated_input(), request.max_tokens))

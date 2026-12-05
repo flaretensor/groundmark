@@ -177,6 +177,7 @@ def test_probe_grades_only_first_pairs_with_first_template(settings, tmp_path):
         def complete(self, request):
             # Judges get the reasoning-call ceiling so normal reasoning is never cut off.
             assert (request.max_tokens, request.timeout) == (8192, settings.thinking_on_timeout)
+            assert (request.temperature, request.top_p) == (0, None)
             self.prompts.append(request.prompt)
             return Completion('{"grade":"A"}', "stop", TokenUsage(input=5, output=1))
 

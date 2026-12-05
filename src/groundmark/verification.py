@@ -244,8 +244,6 @@ class NebiusVerifier:
                 SYSTEM,
                 prompt,
                 thinking=True,
-                # Provisional: the temperature of the earlier stance protocol, kept for comparability.
-                temperature=0.2,
                 model=self.calls.settings.resolved_checker_model,
             )
         except (ProviderFailure, BudgetRefused) as error:
