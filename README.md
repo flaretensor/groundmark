@@ -2,7 +2,7 @@
 
 **Live-web search with a cited answer and a claim-by-claim check of what the fetched pages actually say.**
 
-Ask a question. Groundmark decides what to search for and which pages to read, writes a short answer with numbered links to its sources, and then checks each claim in that answer against passages from the pages it cites. You see the answer, the evidence behind every claim, and where the sources disagree or fall short.
+Ask a question. Groundmark decides what to search for and which pages to read, writes an answer with numbered links to its sources, and then checks each claim in that answer against passages from the pages it cites. You see the answer, the evidence behind every claim, and where the sources disagree or fall short.
 
 Groundmark started as an entry in the ODSC × Nebius hackathon challenge *Build a research agent that brings its sources*.
 
@@ -11,8 +11,8 @@ Groundmark started as an entry in the ODSC × Nebius hackathon challenge *Build 
 
 ## What you get
 
-- **Answer.** A one-sentence answer with a numbered link after each fact. Each number opens the source page.
-- **Claims.** The answer split into short, checkable claims. Each claim is marked **Supported**, **Refuted**, **Conflicting Evidence/Cherrypicking** or **Not Enough Evidence**. Open a claim to see the exact passages the checker relied on and its one-sentence reason. If a source contradicts the answer, a warning appears under it.
+- **Answer.** A direct answer, as detailed as the question asks for. A fact taken from a source has a numbered link that opens the page; where the sources fall short, the model fills the gap from its own knowledge, and those facts have no number.
+- **Claims.** The source-backed facts of the answer as short, checkable claims. Each claim is marked **Supported**, **Refuted**, **Conflicting Evidence/Cherrypicking** or **Not Enough Evidence**. Open a claim to see the exact passages the checker relied on and its one-sentence reason. If a source contradicts the answer, a warning appears under it.
 - **Conflicts and gaps.** Disagreements between sources, and facts the sources didn't settle.
 - **Sources.** Every search result kept for the run, marked as read for the answer or retrieved only.
 - **Search details.** Each step the agent took (search, read pages, finish) with the reason it gave, stage timings, token usage, Tavily credits and estimated cost, and the full trace as JSON.
@@ -37,7 +37,7 @@ The agent is a LangGraph `StateGraph`. `nvidia/Nemotron-3.5-Super-VL` on Nebius 
 1. **Decide.** At each step the model sees the question, the current date, the sources found so far and its remaining budget, and chooses one action: search with a new query, read up to five retrieved pages, or finish. Code enforces the limits (three searches, one page-reading call and six steps by default), refuses repeated queries and drops any source ID the model wasn't given.
 2. **Search.** Tavily Search returns up to 10 results per query. Groundmark keeps its own provider-neutral record of each result (only the URL is required), removes duplicates by canonical URL and content, and gives each result an ID the model must cite exactly.
 3. **Read pages.** Tavily Extract returns each page as Markdown. Groundmark splits it into structural units (headings, paragraphs, list items, table rows with their headers) with exact character offsets, ranks windows of units against the question with `Qwen/Qwen3-Embedding-8B`, and shows the best windows to the model.
-4. **Write.** From up to ten sources, the model writes a one-sentence cited answer, up to six atomic claims, the conflicts it noticed and what is still missing. If the question can't be answered yet, for example a result that hasn't been announced, it says so and makes no claims.
+4. **Write.** From up to ten sources, the model writes a cited answer, atomic claims for the facts the sources support, the conflicts it noticed and what is still missing. Where the sources don't cover part of the question, it answers that part from its own knowledge without a link. If the question can't be answered yet, for example a result that hasn't been announced, it says so and makes no claims.
 5. **Check.** Groundmark fetches every page a claim cites (and reuses pages already read). For each source it picks the passages most relevant to the claims, using embeddings and, in Docker, a CPU cross-encoder, and asks the checker to judge every claim against them. A verdict of supports or refutes counts only if it names passage IDs the checker was actually shown. Otherwise it is recorded but not counted.
 6. **Combine.** A claim is Supported if some source supports it and none refutes it, Refuted if the reverse, and Conflicting if both happen. A claim with neither is Not Enough Evidence, which means the fetched text doesn't establish it, not that it is false.
 

@@ -68,8 +68,8 @@ LEAK_PATTERNS = ("frames-benchmark", "google/frames")
 PROTOCOL_LIMIT = usd_amount(2000, 15)
 CLOSED_BOOK_SYSTEM = (
     "Answer the question from your own knowledge; no sources are available. Return a single "
-    "JSON object. Give the direct answer first and keep it concise. If you cannot answer, "
-    "return an empty answer. Do not output URLs or HTML."
+    "JSON object. Give the direct answer first, then as much detail as the question asks for. "
+    "If you cannot answer, return an empty answer. Do not output URLs or HTML."
 )
 
 

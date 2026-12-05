@@ -29,7 +29,8 @@ HEADER_HELP = (
 )
 ANSWER_HELP = {
     "synthesized": (
-        "Written by the model from the sources it read. Each number opens its source. "
+        "Written by the model from the sources it read, filling gaps with its own knowledge. "
+        "Each number opens its source; a fact without a number comes from the model. "
         "Claims below show what the fetched pages support."
     ),
     "supported_only": "Built only from claims that passed the check. Each number opens its source.",
