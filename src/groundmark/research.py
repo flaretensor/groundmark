@@ -14,7 +14,7 @@ from groundmark.config import Credentials, Settings
 from groundmark.evidence import extract_evidence
 from groundmark.graph import GraphContext, State, build_graph, finalize
 from groundmark.local_verifier import LocalNLIVerifier
-from groundmark.models import Progress, ResearchResult
+from groundmark.models import Progress, ResearchFailure, ResearchResult
 from groundmark.page_fetcher import PageFetcher
 from groundmark.providers import Embedder, LLMClient, NebiusClient, SearchClient, TavilySearchClient
 from groundmark.runtime import Calls
@@ -40,10 +40,6 @@ class Options(BaseModel):
     max_credits: Annotated[int | None, Field(ge=0)] = None
     max_cost: Annotated[float | None, Field(ge=0)] = None
     use_cache: bool | None = None
-
-
-class ResearchFailure(Exception):
-    pass
 
 
 class ResearchRunner:

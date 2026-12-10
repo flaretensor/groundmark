@@ -40,7 +40,10 @@ class ScriptedLLM:
 
     def complete(self, request):
         self.requests.append(request)
-        response = self.responses[request.schema.__name__].pop(0)
+        name = request.schema.__name__
+        if name == "SearchAction" and name not in self.responses:
+            name = "Action"
+        response = self.responses[name].pop(0)
         if isinstance(response, Exception):
             raise response
         if isinstance(response, Completion):

@@ -6,7 +6,13 @@ from mcp.server.fastmcp.exceptions import ToolError
 from pydantic import Field
 
 from groundmark.config import MAX_QUESTION_CHARS
-from groundmark.models import ClaimStatus, ConflictResult, ExecutionStatus, PairVerdict
+from groundmark.models import (
+    ClaimStatus,
+    ConflictResult,
+    ExecutionStatus,
+    PairVerdict,
+    ResearchStatus,
+)
 from groundmark.research import Options, ResearchFailure, ResearchRunner
 
 
@@ -40,6 +46,8 @@ class ToolCost(TypedDict):
 
 class ToolResult(TypedDict):
     summary: str
+    status: ResearchStatus
+    stop_reason: str
     insufficient_evidence: bool
     missing_information: list[str]
     claims: list[ToolClaim]
@@ -67,6 +75,8 @@ def build_server(runner: ResearchRunner | None = None) -> FastMCP:
             raise ToolError("internal") from None
         return {
             "summary": result.summary,
+            "status": result.status,
+            "stop_reason": result.trace.stop_reason,
             "insufficient_evidence": result.insufficient_evidence,
             "missing_information": result.missing_information,
             "claims": [

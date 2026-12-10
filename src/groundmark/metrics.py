@@ -2,7 +2,6 @@ from opentelemetry.exporter.prometheus import PrometheusMetricReader
 from opentelemetry.sdk.metrics import MeterProvider
 from prometheus_client import CollectorRegistry, generate_latest
 
-from groundmark.analytics import run_status
 from groundmark.models import ResearchResult
 
 
@@ -25,7 +24,7 @@ class RunMetrics:
 
     def record(self, result: ResearchResult) -> None:
         trace = result.trace
-        labels = {"status": run_status(result)}
+        labels = {"status": result.status}
         self.runs.add(1, labels)
         self.latency.record(trace.total_latency_ms / 1000, labels)
         self.credits.add(trace.tavily_credits)

@@ -178,7 +178,7 @@ def test_one_search_reuses_synthesis_and_flags_without_dropping(settings, tmp_pa
     }
     assert row["arms"]["A"]["answer"] == "only answer"
     assert row["arms"]["A"]["flagged_sources"][0]["flags"] == ["SimpleQA"]
-    assert [r.schema.__name__ for r in llm.requests] == ["Action", "Action", "Synthesis"]
+    assert [r.schema.__name__ for r in llm.requests] == ["SearchAction", "Action", "Synthesis"]
     assert source_flags("What year? no gold", "What year?", "2024") == set()
 
 

@@ -89,10 +89,12 @@ class HttpClient:
                 if response.status_code == 503:
                     response.read()
                     try:
-                        kind = str(response.json()["detail"]["kind"])
+                        kind = response.json()["detail"]["kind"]
                     except (ValueError, KeyError, TypeError):
-                        kind = "busy"
-                    yield RunError(kind)
+                        kind = None
+                    yield RunError(
+                        kind if isinstance(kind, str) and kind.strip() else "invalid_response"
+                    )
                     return
                 response.raise_for_status()
                 for name, data in parse_sse(response.iter_lines()):

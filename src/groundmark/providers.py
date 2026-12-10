@@ -151,6 +151,7 @@ class SearchResponse:
     results: list[SearchResult | dict]
     credits: int | None = None
     raw: dict | None = None
+    invalid_results: int = 0
 
 
 @dataclass(frozen=True)
@@ -284,7 +285,20 @@ class TavilySearchClient:
             raise ProviderFailure.http(
                 "tavily", response.status_code, retry_after_seconds(response.headers)
             )
+        operation = (response.url or "").rsplit("/", 1)[-1]
+        if response.status_code == 200 and operation in {"search", "extract"}:
+            try:
+                data = response.json()
+            except ValueError:
+                raise ProviderFailure("tavily", "invalid_response") from None
+            TavilySearchClient._validate_response(data, extraction=operation == "extract")
         return response
+
+    @staticmethod
+    def _validate_response(data, *, extraction: bool = False) -> None:
+        fields = ("results", "failed_results") if extraction else ("results",)
+        if not isinstance(data, dict) or any(not isinstance(data.get(key), list) for key in fields):
+            raise ProviderFailure("tavily", "invalid_response")
 
     @staticmethod
     def _credits(response: dict) -> int | None:
@@ -317,10 +331,16 @@ class TavilySearchClient:
             raise ProviderFailure("tavily", "timeout") from None
         except requests.RequestException:
             raise ProviderFailure("tavily", "connection") from None
+        self._validate_response(data)
         results = [
             result for item in data["results"] if (result := SearchResult.coerce(item)) is not None
-        ][:max_results]
-        return SearchResponse(results, self._credits(data), raw=data)
+        ]
+        return SearchResponse(
+            results[:max_results],
+            self._credits(data),
+            raw=data,
+            invalid_results=len(data["results"]) - len(results),
+        )
 
     def extract(self, urls: list[str], timeout: float) -> ExtractionResponse:
         try:
@@ -331,6 +351,7 @@ class TavilySearchClient:
             raise ProviderFailure("tavily", "timeout") from None
         except requests.RequestException:
             raise ProviderFailure("tavily", "connection") from None
+        self._validate_response(data, extraction=True)
         return ExtractionResponse(
             data["results"], data["failed_results"], self._credits(data), raw=data
         )

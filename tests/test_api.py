@@ -65,7 +65,7 @@ def test_active_slot_blocks_both_paths_and_recovers(outcome):
         assert client.post("/research/stream", json={"question": "Third"}).status_code == 200
 
 
-def test_http_client_parses_sse_and_surfaces_busy(outcome):
+def test_http_client_parses_sse_and_rejects_an_unreadable_503(outcome):
     def handle(request: httpx.Request):
         assert request.url.path == "/research/stream"
         assert json.loads(request.content)["question"] == "When?"
@@ -80,8 +80,8 @@ def test_http_client_parses_sse_and_surfaces_busy(outcome):
     client = HttpClient("http://test", transport=httpx.MockTransport(handle))
     assert list(client.stream("When?")) == [Progress(node="search", round=1), outcome]
 
-    busy = HttpClient("http://test", transport=httpx.MockTransport(lambda _: httpx.Response(503)))
-    assert list(busy.stream("When?")) == [RunError("busy")]
+    broken = HttpClient("http://test", transport=httpx.MockTransport(lambda _: httpx.Response(503)))
+    assert list(broken.stream("When?")) == [RunError("invalid_response")]
 
     unconfigured = HttpClient(
         "http://test",
@@ -97,7 +97,7 @@ def test_metrics_cover_sse_results_without_question_labels(outcome):
         response = client.post("/research/stream", json={"question": "private demo question"})
         assert response.status_code == 200
         metrics = client.get("/metrics").text
-    assert "groundmark_runs_total{" in metrics and 'status="complete"' in metrics
+    assert "groundmark_runs_total{" in metrics and 'status="answered"' in metrics
     assert "groundmark_run_latency_seconds_bucket{" in metrics
     assert "groundmark_tavily_credits_total" in metrics
     assert "groundmark_nebius_estimated_usd_total" in metrics

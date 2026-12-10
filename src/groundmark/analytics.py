@@ -106,16 +106,6 @@ CLAIM_SCHEMA = pa.schema(
 )
 
 
-def run_status(result: ResearchResult) -> str:
-    if result.trace.stop_reason == "budget":
-        return "budget"
-    if result.trace.stop_reason == "provider_error" and not result.summary:
-        return "provider_error"
-    if result.insufficient_evidence:
-        return "partial" if result.summary else "insufficient"
-    return "complete"
-
-
 @dataclass(frozen=True)
 class RunProvenance:
     question_id: str | None = None
@@ -188,7 +178,7 @@ def append_result(
     run = {
         "run_id": run_id,
         "finished_at": datetime.now(UTC).isoformat(),
-        "status": run_status(result),
+        "status": result.status,
         "rounds": len(trace.rounds),
         "latency_ms": trace.total_latency_ms,
         "tavily_credits": trace.tavily_credits,

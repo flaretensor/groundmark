@@ -9,6 +9,7 @@ from urllib.parse import unquote, urlsplit
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from groundmark.budget import BudgetRefused
 from groundmark.evidence import Reranker, prepare_verification
@@ -22,8 +23,10 @@ from groundmark.models import (
     ConflictResult,
     ExtractOrFinishAction,
     Progress,
+    ResearchFailure,
     ResearchResult,
     ResearchTrace,
+    SearchAction,
     SearchRound,
     Source,
     Synthesis,
@@ -83,7 +86,6 @@ SYNTHESIS_SYSTEM = (
 class State(TypedDict, total=False):
     question: str
     action: dict
-    finish_reason: str
     trajectory: list[dict]
     plan_rationale: str
     sources: list[dict]
@@ -166,7 +168,8 @@ def decide(state: State, context: GraphContext) -> State:
         return {"stop_reason": "max_steps"}
     searches = len(state.get("rounds", []))
     extracts = sum(
-        action["action"] == "extract" and action["status"] == "executed" for action in previous
+        action["action"] == "extract" and action["status"] in {"executed", "partial", "failed"}
+        for action in previous
     )
     sources = _get_sources(state)
     credits = context.remaining_credits()
@@ -220,7 +223,13 @@ def decide(state: State, context: GraphContext) -> State:
         + _source_prompt(_synthesis_sources(sources), context)
     )
     try:
-        schema = ExtractOrFinishAction if search_unavailable else Action
+        schema = (
+            SearchAction
+            if not previous
+            else ExtractOrFinishAction
+            if search_unavailable
+            else Action
+        )
         action = context.calls.structured("decide", schema, DECIDE_SYSTEM, prompt)
     except BudgetRefused:
         return {"stop_reason": "budget"}
@@ -232,20 +241,13 @@ def decide(state: State, context: GraphContext) -> State:
     selected = list(dict.fromkeys(key for key in action.source_ids if key in known_ids))[:5]
     rationale = context.safe(action.rationale).strip()[:400]
     kind = action.action
-    update: State = {}
-    if search_unavailable and kind == "search":
-        kind = "finish"
-        update["finish_reason"] = "max_searches"
-    if not previous:
-        query = query if kind == "search" and query else state["question"]
-        kind = "search"
     action = Action(
         action=kind,
         query=query if kind == "search" else "",
         source_ids=selected if kind == "extract" else [],
         rationale=rationale,
     )
-    update["action"] = action.model_dump(mode="json")
+    update: State = {"action": action.model_dump(mode="json")}
     if not previous:
         update["plan_rationale"] = rationale
     return update
@@ -294,29 +296,64 @@ def _oracle_decision(state: State, context: GraphContext) -> State:
     }
 
 
+class _CachedSearchResult(BaseModel):
+    url: str
+    title: str | None = None
+    content: str | None = None
+    score: object = None
+    published_date: str | None = None
+
+    @field_validator("url")
+    @classmethod
+    def _validate_url(cls, url: str) -> str:
+        if not canonical_url(url):
+            raise ValueError("Invalid cached search result URL")
+        return url
+
+
+class _CachedSearch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    retrieved_at: str = Field(min_length=1)
+    results: list[_CachedSearchResult]
+    invalid_results: int = Field(
+        default=0, ge=0, validation_alias=AliasChoices("invalid_results", "malformed_results")
+    )
+
+
 def _replay(path: Path, context: GraphContext, query: str) -> tuple[SearchResponse, str, bool]:
-    if context.use_cache and path.is_file():
+    if context.use_cache:
         try:
-            entry = json.loads(path.read_text(encoding="utf-8"))
-            return SearchResponse(entry["results"]), entry["retrieved_at"], True
-        except (ValueError, KeyError, TypeError):
+            raw = path.read_bytes()
+        except FileNotFoundError:
             pass
+        except OSError:
+            raise ResearchFailure("invalid_cache_entry") from None
+        else:
+            try:
+                entry = _CachedSearch.model_validate_json(raw, strict=True)
+            except ValidationError:
+                raise ResearchFailure("invalid_cache_entry") from None
+            items = [item.model_dump(exclude_unset=True) for item in entry.results]
+            return (
+                SearchResponse(items, invalid_results=entry.invalid_results),
+                entry.retrieved_at,
+                True,
+            )
     response = context.calls.search(query)
     timestamp = datetime.now(UTC).isoformat()
     items = []
+    invalid_results = response.invalid_results
     for raw in response.results[: context.calls.settings.max_results]:
         item = SearchResult.coerce(raw)
-        if item is None:
+        if item is None or not canonical_url(item.url) or context.safe(item.url) != item.url:
+            invalid_results += 1
             continue
-        original_url = item.url
-        if context.safe(original_url) != original_url:
-            continue
-        # The cache keeps the historical key names so earlier replay entries stay readable.
         # A Tavily snippet is up to three chunks of about 500 characters (basic search docs) and
         # reaches the model whole; the 5,000-character cut only guards against an abnormal one.
         items.append(
             {
-                "url": original_url,
+                "url": item.url,
                 "title": context.safe(item.title or "")[:500],
                 "content": context.safe(item.snippet or "")[:5000],
                 "score": item.score,
@@ -324,8 +361,14 @@ def _replay(path: Path, context: GraphContext, query: str) -> tuple[SearchRespon
             }
         )
     if context.use_cache:
-        private_json(path, {"retrieved_at": timestamp, "results": items})
-    return SearchResponse(items, response.credits), timestamp, False
+        private_json(
+            path, {"retrieved_at": timestamp, "results": items, "invalid_results": invalid_results}
+        )
+    return (
+        SearchResponse(items, response.credits, invalid_results=invalid_results),
+        timestamp,
+        False,
+    )
 
 
 def search(state: State, context: GraphContext, query: str) -> State:
@@ -337,6 +380,7 @@ def search(state: State, context: GraphContext, query: str) -> State:
     added = []
     hit = False
     stopped = ""
+    notes = list(state.get("notes", []))
     settings = context.calls.settings
     cache_key = json.dumps([query, settings.exclude_domains]) if settings.exclude_domains else query
     path = settings.cache_dir / "tavily" / f"{text_digest(cache_key)}.json"
@@ -347,6 +391,8 @@ def search(state: State, context: GraphContext, query: str) -> State:
     except ProviderFailure:
         stopped = "provider_error"
     else:
+        if response.invalid_results:
+            notes.append(f"Invalid search results dropped: {response.invalid_results}")
         for item in response.results:
             url = canonical_url(item["url"])
             content = item.get("content") or ""
@@ -378,6 +424,7 @@ def search(state: State, context: GraphContext, query: str) -> State:
         "sources": [row.model_dump(mode="json") for row in sources],
         "rounds": [*rounds, record.model_dump(mode="json")],
         "stop_reason": stopped,
+        "notes": notes,
     }
 
 
@@ -390,9 +437,7 @@ def act(state: State, context: GraphContext, extract_node) -> State:
     result_ids = []
     update: State = {}
     if action.action == "finish":
-        update["stop_reason"] = state.get("finish_reason") or (
-            "completed" if state.get("sources") else "no_sources"
-        )
+        update["stop_reason"] = "completed" if state.get("sources") else "no_sources"
     elif action.action == "search":
         query_hashes = {
             text_digest(query) for row in state.get("rounds", []) for query in row["queries"]
@@ -407,7 +452,8 @@ def act(state: State, context: GraphContext, extract_node) -> State:
             result_ids = update["rounds"][-1]["source_ids"]
     else:
         extracted = sum(
-            row["action"] == "extract" and row["status"] == "executed" for row in previous
+            row["action"] == "extract" and row["status"] in {"executed", "partial", "failed"}
+            for row in previous
         )
         if extracted >= context.calls.settings.max_extract_calls:
             status = "cap"
@@ -418,6 +464,10 @@ def act(state: State, context: GraphContext, extract_node) -> State:
             error_count = len(context.calls.errors)
             update = extract_node(state, context)
             result_ids = update.get("last_extracted_ids", [])
+            if not result_ids:
+                status = "failed"
+            elif len(result_ids) < len(action.source_ids):
+                status = "partial"
             if context.calls.budget_stopped:
                 update["stop_reason"] = "budget"
             elif any(not error.retried for error in context.calls.errors[error_count:]):
@@ -528,9 +578,9 @@ def verify(state: State, context: GraphContext) -> State:
                 [
                     *state.get("extracted_source_ids", []),
                     *(
-                        source.source_id
-                        for source in sources
-                        if source.canonical_url in context.revisions
+                        source_id
+                        for source_id, selected in evidence.items()
+                        if selected.exposed_unit_ids
                     ),
                 ]
             )
@@ -592,6 +642,15 @@ def finalize(state: State, context: GraphContext) -> State:
     if calls.settings.answer_mode == "synthesized":
         summary = [synthesis.summary.strip()] if synthesis and synthesis.summary.strip() else []
     stop = "budget" if calls.budget_stopped else state.get("stop_reason") or "completed"
+    insufficient_evidence = not summary or bool(synthesis and synthesis.insufficient_evidence)
+    if stop == "budget":
+        status = "budget"
+    elif any(not error.retried and error.kind != "budget" for error in calls.errors):
+        status = "provider_error"
+    elif not summary:
+        status = "no_answer"
+    else:
+        status = "insufficient_evidence" if insufficient_evidence else "answered"
     reserved = calls.ledger.total(calls.run_id)
     trace = ResearchTrace(
         run_id=calls.run_id,
@@ -622,7 +681,8 @@ def finalize(state: State, context: GraphContext) -> State:
     result = ResearchResult(
         question=state["question"],
         summary="\n\n".join(summary),
-        insufficient_evidence=not summary or bool(synthesis and synthesis.insufficient_evidence),
+        status=status,
+        insufficient_evidence=insufficient_evidence,
         missing_information=synthesis.missing_information if synthesis else [],
         claims=claims,
         conflicts=list(unique_conflicts.values()),

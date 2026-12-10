@@ -8,10 +8,11 @@ from typing import TYPE_CHECKING, Protocol
 
 from groundmark.budget import BudgetRefused
 from groundmark.evidence_units import (
+    PAGE_CHAR_LIMIT,
+    RAW_CHAR_LIMIT,
     FetchFailure,
     SourceRevision,
     UnitWindow,
-    segment,
     unit_windows,
 )
 from groundmark.models import Claim, Source
@@ -83,11 +84,19 @@ def acquire(sources: list[Source], context: GraphContext, notes: list[str]) -> d
         if isinstance(outcome, FetchFailure):
             failures[source.source_id] = outcome.reason
             continue
-        units = outcome.units or segment(outcome.content)
-        if outcome.completeness_status == "failed" or not units:
+        if outcome.completeness_status == "failed":
             failures[source.source_id] = "No usable evidence units"
             continue
-        revision = outcome.model_copy(update={"source_id": source.source_id, "units": units})
+        if not outcome.units:
+            reason = "No usable evidence units"
+            if outcome.completeness_status == "truncated":
+                if (outcome.raw_chars or 0) > len(outcome.content) and outcome.dropped_units <= 1:
+                    reason = f"First evidence unit runs past the {RAW_CHAR_LIMIT:,}-character raw text limit"
+                else:
+                    reason = f"First evidence unit exceeds the {PAGE_CHAR_LIMIT:,}-character page text limit"
+            failures[source.source_id] = reason
+            continue
+        revision = outcome.model_copy(update={"source_id": source.source_id})
         context.revisions[url] = revision
         if revision.completeness_status == "truncated":
             notes.append(
@@ -118,7 +127,6 @@ def _rank(
     revision: SourceRevision,
     queries: list[str],
     context: GraphContext,
-    notes: list[str],
     *,
     union_in_document_order: bool,
 ) -> list[UnitWindow]:
@@ -146,10 +154,10 @@ def _rank(
                         zip(candidates, scores, strict=True), key=lambda item: -item[1]
                     )
                 ]
-            except (ImportError, RuntimeError, OSError, ValueError):
-                notes.append(
-                    f"{revision.source_id}: CPU reranker unavailable; used embedding order"
-                )
+            except (ImportError, RuntimeError, OSError, TypeError, ValueError):
+                error = ProviderFailure("cross-encoder", "model_unavailable")
+                context.calls.error("rerank", error)
+                raise error from None
         selected.update(dict.fromkeys(candidates[:SELECTED_WINDOWS]))
     return [windows[i] for i in (sorted(selected) if union_in_document_order else selected)]
 
@@ -174,10 +182,11 @@ def prepare_verification(
             )
             continue
         try:
-            selected = _rank(revision, queries, context, notes, union_in_document_order=True)
+            selected = _rank(revision, queries, context, union_in_document_order=True)
             ids = [unit_id for window in selected for unit_id in window.unit_ids]
             evidence[source.source_id] = VerificationEvidence(revision, ids)
         except (ProviderFailure, BudgetRefused) as error:
+            notes.append(f"{source.source_id}: evidence ranking unavailable ({error.kind})")
             status = "budget_exhausted" if isinstance(error, BudgetRefused) else "provider_error"
             evidence[source.source_id] = VerificationEvidence(revision, [], status, error.kind)
     return evidence
@@ -199,14 +208,12 @@ def extract_evidence(
         revision = context.revisions.get(source.canonical_url)
         if revision is None:
             continue
-        received.append(source.source_id)
         try:
-            windows = _rank(
-                revision, [state["question"]], context, notes, union_in_document_order=False
-            )
+            windows = _rank(revision, [state["question"]], context, union_in_document_order=False)
         except (BudgetRefused, ProviderFailure) as error:
             notes.append(f"{source.source_id}: evidence ranking unavailable ({error.kind})")
             continue
+        received.append(source.source_id)
         context.question_parts[source.source_id] = [window.text for window in windows]
         source.page_retrieved_at = revision.retrieved_at
         source.evidence_scope = "page"

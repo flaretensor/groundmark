@@ -101,6 +101,7 @@ NOT_RUN = {
     "duplicate": "Not run: the query repeated an earlier search.",
     "invalid": "Not run: the action was missing a query or source.",
     "cap": "Not run: the limit for this action was reached.",
+    "failed": "No page could be read.",
 }
 STAGES = {
     "decide": "Decide next step",
@@ -265,7 +266,7 @@ def _phase(slot, text: str) -> None:
 
 def _render_notices(result: ResearchResult, numbers: dict[str, int]) -> None:
     trace = result.trace
-    kinds = {error.kind for error in trace.errors}
+    kinds = {error.kind for error in trace.errors if not error.retried}
     if not result.sources and trace.stop_reason == "no_sources":
         st.info(NO_SOURCES)
     elif result.insufficient_evidence and result.sources:
@@ -359,6 +360,8 @@ def _render_result(result: ResearchResult) -> None:
     stats = []
     if result.claims:
         stats.append(f"{supported} of {_plural(len(result.claims), 'claim')} supported")
+    elif result.summary:
+        stats.append("No claims checked")
     stats.append(f"{trace.total_latency_ms / 1000:.1f} s")
     answered = bool(result.summary)
     if not answered:
@@ -432,7 +435,7 @@ def _render_trace(result: ResearchResult | None) -> None:
     pages = sum(
         len(step.result_source_ids)
         for step in trace.trajectory
-        if step.action == "extract" and step.status == "executed"
+        if step.action == "extract" and step.status in {"executed", "partial"}
     )
     st.write(
         f"{_plural(len(trace.rounds), 'search')} · {_plural(pages, 'page')} read · "
@@ -451,7 +454,7 @@ def _render_trace(result: ResearchResult | None) -> None:
         refs = [str(numbers[ref]) for ref in step.source_ids if ref in numbers]
         if step.action == "extract" and refs:
             parts.append(("sources " if len(refs) > 1 else "source ") + ", ".join(refs))
-        if step.status == "executed" and step.action != "finish":
+        if step.status in {"executed", "partial"} and step.action != "finish":
             noun = "new source" if step.action == "search" else "page"
             parts.append(_plural(len(step.result_source_ids), noun))
         st.markdown(" · ".join(parts))

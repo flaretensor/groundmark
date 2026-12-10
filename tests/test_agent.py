@@ -135,7 +135,7 @@ def test_followup_dedup_immutable_ids_and_round_limit(settings):
     assert result.trace.stop_reason == "max_searches"
     assert search.requests == ["first", "second"]
     assert [request.schema.__name__ for request in llm.requests] == [
-        "Action",
+        "SearchAction",
         "Action",
         "Synthesis",
     ]
@@ -170,14 +170,11 @@ def test_search_cap_uses_restricted_schema_without_reasking(settings, after_cap)
 
     result = ResearchRunner(settings, llm=llm, search=search, embedder=Embedder()).run("When?")
     trace = result.trace
-    assert trace.stop_reason == "max_searches"
+    assert trace.stop_reason == ("provider_error" if after_cap == "search" else "max_searches")
     assert search.requests == ["first", "second", "third"]
-    assert len(trace.trajectory) == 4
     assert all(step.status == "executed" for step in trace.trajectory)
-    assert (
-        trace.trajectory[-1].action
-        == {"extract": "extract", "search": "finish", "already_extracted": "search"}[after_cap]
-    )
+    assert len(trace.trajectory) == (3 if after_cap == "search" else 4)
+    assert trace.trajectory[-1].action == ("extract" if after_cap == "extract" else "search")
     assert trace.tavily_credits == (3 if after_cap == "search" else 4)
     assert trace.extracted_source_ids == ([] if after_cap == "search" else ["S1"])
 
@@ -187,16 +184,17 @@ def test_search_cap_uses_restricted_schema_without_reasking(settings, after_cap)
     assert len(decisions) == 4
     assert not any(span.attributes.get("groundmark.reask") for span in trace.spans)
     assert all(restriction not in request.prompt for request in decisions[:3])
-    enums = [
-        request.response_format()["json_schema"]["schema"]["properties"]["action"]["enum"]
+    actions = [
+        request.response_format()["json_schema"]["schema"]["properties"]["action"]
         for request in decisions
     ]
-    assert enums[:3] == [["search", "extract", "finish"]] * 3
+    assert actions[0]["const"] == "search"
+    assert all(action["enum"] == ["search", "extract", "finish"] for action in actions[1:3])
     if after_cap == "already_extracted":
-        assert enums[-1] == ["search", "extract", "finish"]
+        assert actions[-1]["enum"] == ["search", "extract", "finish"]
         assert restriction not in decisions[-1].prompt
     else:
-        assert enums[-1] == ["extract", "finish"]
+        assert actions[-1]["enum"] == ["extract", "finish"]
         assert decisions[-1].prompt.splitlines().count(restriction) == 1
     assert all(request.system == DECIDE_SYSTEM for request in decisions)
 
@@ -222,9 +220,9 @@ def test_unanswerable_finish_yields_zero_claims_and_explicit_gap(settings):
     assert result.missing_information == [reason]
 
 
-def test_first_action_fallback_duplicate_refusal_and_step_cap(settings):
+def test_duplicate_refusal_and_step_cap(settings):
     llm = ScriptedLLM(
-        Action=[decision("finish"), decision(query=" When? "), decision(query="when?")],
+        Action=[decision(query=text) for text in ("When?", " When? ", "when?")],
         Synthesis=[synthesis(insufficient=True)],
     )
     search = ScriptedSearch([snippet()])
@@ -294,7 +292,7 @@ def test_usd_budget_blocks_synthesis_after_search(settings):
     assert result.trace.stop_reason == "budget"
     assert result.trace.errors[-1].budget_kind == "usd"
     assert len(result.sources) == 1 and result.claims == []
-    assert [request.schema.__name__ for request in llm.requests] == ["Action"]
+    assert [request.schema.__name__ for request in llm.requests] == ["SearchAction"]
 
 
 def test_request_options_cannot_raise_configured_run_limit(settings):
@@ -453,7 +451,7 @@ def test_retry_after_is_honored_up_to_two_minutes(settings, monkeypatch, retry_a
         "When?", Options(max_searches=1)
     )
     assert slept[: len(waits)] == waits
-    assert len([r for r in llm.requests if r.schema.__name__ == "Action"]) == 1 + len(waits)
+    assert len([r for r in llm.requests if r.schema.__name__ == "SearchAction"]) == 1 + len(waits)
 
 
 def test_cli_json_and_trace(tmp_path, outcome, capsys):

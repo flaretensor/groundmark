@@ -1,5 +1,4 @@
 import hashlib
-import logging
 import re
 from collections import Counter
 from collections.abc import Iterable, Iterator
@@ -9,7 +8,6 @@ from typing import Literal
 from markdown_it import MarkdownIt
 from pydantic import BaseModel, Field
 
-logger = logging.getLogger(__name__)
 # PROVISIONAL: existing bound on the rendered text kept per page, unjustified, debt.
 # It now counts rendered unit text, so Markdown link targets no longer consume it.
 PAGE_CHAR_LIMIT = 200_000
@@ -53,6 +51,10 @@ class FetchFailure(BaseModel):
     source_id: str = ""
     url: str
     reason: str
+
+
+class EvidenceCoverageError(Exception):
+    pass
 
 
 class UnitWindow(BaseModel):
@@ -298,23 +300,6 @@ def coverage_ok(content: str, units: Iterable[EvidenceUnit]) -> bool:
     return not content[end:].strip()
 
 
-def _fallback(content: str) -> list[EvidenceUnit]:
-    units = []
-    start = end = offset = 0
-    for line in content.splitlines(keepends=True):
-        if line.strip():
-            if start == end:
-                start = offset
-            end = offset + len(line)
-        elif end > start:
-            units.append(_block(start, end, []))
-            start = end
-        offset += len(line)
-    if end > start:
-        units.append(_block(start, end, []))
-    return units
-
-
 def _segment(content: str) -> list[EvidenceUnit]:
     # CommonMark line maps count CR, LF and CRLF; Python splitlines also counts Unicode LS etc.
     lines = re.findall(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+\Z", content)
@@ -402,13 +387,9 @@ def _segment(content: str) -> list[EvidenceUnit]:
 
 
 def segment(content: str) -> list[EvidenceUnit]:
-    try:
-        units = _segment(content)
-        if not coverage_ok(content, units):
-            raise ValueError("unit coverage")
-    except Exception:
-        logger.error("Evidence segmentation failed; preserving blank-line-separated blocks")
-        units = _fallback(content)
+    units = _segment(content)
+    if not coverage_ok(content, units):
+        raise EvidenceCoverageError("Evidence units would leave part of the page out")
     for ordinal, unit in enumerate(units, 1):
         unit.unit_id = f"U{ordinal}"
     return units

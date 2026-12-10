@@ -1,9 +1,10 @@
 import json
 from functools import partial
 
+import pytest
 from conftest import ScriptedLLM, ScriptedSearch, decision, snippet
 
-from groundmark.evidence import extract_evidence
+from groundmark.evidence import PAGE_CHAR_LIMIT, extract_evidence
 from groundmark.models import TokenUsage
 from groundmark.providers import EmbeddingResponse, ExtractionResponse
 from groundmark.research import Options, ResearchRunner
@@ -75,7 +76,7 @@ def test_model_selects_extraction_before_writing_and_checking(settings):
     assert extract_step.action == "extract"
     assert extract_step.source_ids == extract_step.result_source_ids == ["S1"]
     assert [request.schema.__name__ for request in llm.requests] == [
-        "Action",
+        "SearchAction",
         "ExtractOrFinishAction",
         "Synthesis",
         "PairJudgments",
@@ -93,7 +94,8 @@ def test_model_selects_extraction_before_writing_and_checking(settings):
     assert llm.requests[-1].prompt.startswith(f"{date_line}\nQuestion: When?\nClaims:\n")
 
 
-def test_fetch_batches_citations_and_keeps_failures_distinct(settings):
+@pytest.mark.parametrize("oversized", [False, True])
+def test_fetch_batches_citations_and_keeps_failures_distinct(settings, oversized):
     urls = ["https://example.org/first", "https://example.org/second"]
     llm = ScriptedLLM(
         Action=[decision(query="plant"), decision("finish")],
@@ -121,12 +123,14 @@ def test_fetch_batches_citations_and_keeps_failures_distinct(settings):
             }
         ],
     )
+    pages = [{"url": urls[0], "raw_content": "This version lacks a date."}]
+    failures = [{"url": urls[1], "error": "blocked"}]
+    if oversized:
+        pages.append({"url": urls[1], "raw_content": "x" * (PAGE_CHAR_LIMIT + 1)})
+        failures.clear()
     search = ScriptedSearch(
         [snippet(url=urls[0]), snippet(url=urls[1], content="A second source.")],
-        extraction=ExtractionResponse(
-            [{"url": urls[0], "raw_content": "This version lacks a date."}],
-            [{"url": urls[1], "error": "blocked"}],
-        ),
+        extraction=ExtractionResponse(pages, failures, credits=1),
     )
     result = ResearchRunner(settings, llm=llm, search=search).run("When?")
     assert search.extract_requests == [urls]
@@ -136,6 +140,12 @@ def test_fetch_batches_citations_and_keeps_failures_distinct(settings):
     assert result.trace.execution_status_counts == {"ok": 1, "evidence_unavailable": 1}
     assert result.claims[0].verification_status == "partial"
     assert result.trace.tavily_credits == 2
+    if oversized:
+        assert result.trace.extracted_source_ids == ["S1"]
+        assert (
+            f"S2: First evidence unit exceeds the {PAGE_CHAR_LIMIT:,}-character page text limit"
+            in result.trace.notes
+        )
     assert [pair["accepted_verdict"] for pair in result.trace.pair_receipts] == [
         "not_enough_info",
         None,

@@ -80,7 +80,7 @@ def _ask(args, runner=None) -> int:
         print(result.model_dump_json(indent=2))
     else:
         _write_text(result)
-    return 0
+    return int(result.status in {"budget", "provider_error"})
 
 
 def organizer_main(argv=None) -> int:

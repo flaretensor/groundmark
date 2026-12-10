@@ -2,6 +2,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from groundmark.sources import clean_text
+
 PairVerdict = Literal["supports", "refutes", "not_enough_info"]
 ClaimStatus = Literal["supported", "refuted", "not_enough_evidence", "conflicting"]
 QuoteMatch = Literal["exact", "normalized", "missing", "not_applicable"]
@@ -16,6 +18,13 @@ ExecutionStatus = Literal[
 ]
 ReferenceIntegrity = Literal["valid", "invalid", "missing"]
 EvidenceScope = Literal["snippet", "page"]
+ResearchStatus = Literal[
+    "budget", "provider_error", "insufficient_evidence", "no_answer", "answered"
+]
+
+
+class ResearchFailure(Exception):
+    pass
 
 
 class StrictOutput(BaseModel):
@@ -29,11 +38,18 @@ class Action(StrictOutput):
     rationale: str
 
 
+class SearchAction(Action):
+    action: Literal["search"]
+    query: str = Field(min_length=1)
+
+    @field_validator("query", mode="before")
+    @classmethod
+    def clean_query(cls, value):
+        return clean_text(value).strip() if isinstance(value, str) else value
+
+
 class ExtractOrFinishAction(Action):
-    # Constrain the provider's schema while accepting search for the local finish fallback.
-    action: Literal["search", "extract", "finish"] = Field(
-        json_schema_extra={"enum": ["extract", "finish"]}
-    )
+    action: Literal["extract", "finish"]
 
 
 class ActionRecord(Action):
@@ -228,6 +244,7 @@ class ResearchTrace(BaseModel):
 class ResearchResult(BaseModel):
     question: str
     summary: str
+    status: ResearchStatus
     insufficient_evidence: bool
     missing_information: list[str]
     claims: list[ClaimResult]

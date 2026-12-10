@@ -5,6 +5,7 @@ import pytest
 
 from groundmark.evidence_units import (
     PAGE_CHAR_LIMIT,
+    EvidenceCoverageError,
     coverage_ok,
     make_revision,
     render_unit,
@@ -178,10 +179,7 @@ def test_raw_bound_drops_the_possibly_partial_last_unit(monkeypatch):
     assert page.completeness_status == "truncated" and page.truncated_at_chars == 4
 
 
-def test_coverage_failure_falls_back_to_exact_blocks(monkeypatch, caplog):
+def test_coverage_failure_is_reported(monkeypatch):
     monkeypatch.setattr("groundmark.evidence_units._segment", lambda _: [])
-    text = "α\nβ\n\nγ"
-    units = segment(text)
-    assert coverage_ok(text, units)
-    assert [(u.type, text[u.start : u.end]) for u in units] == [("block", "α\nβ\n"), ("block", "γ")]
-    assert "Evidence segmentation failed" in caplog.text
+    with pytest.raises(EvidenceCoverageError):
+        segment("α\nβ\n\nγ")
