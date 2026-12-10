@@ -31,10 +31,10 @@ T = TypeVar("T")
 Output = TypeVar("Output", bound=BaseModel)
 
 # NVIDIA's model card for Nemotron-3.5-Super-VL recommends temperature 1.0 and top_p 0.95 for
-# text, and its request examples allow 16,384 output tokens. The ceiling guards against runaway
-# generation and bounds the reserved worst case; it is not a target length.
+# text. The output ceiling guards against runaway generation and bounds the reserved worst case;
+# it is not a target length.
 RECOMMENDED_SAMPLING = {MODEL: (1.0, 0.95)}
-GENERATOR_MAX_TOKENS = 16_384
+GENERATOR_MAX_TOKENS = 32_768
 # The judge candidates were compared with an 8,192-token ceiling at temperature 0; keeping both
 # means the measured agreement still describes the configured judge.
 JUDGE_MAX_TOKENS = 8_192
