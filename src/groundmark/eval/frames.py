@@ -17,10 +17,13 @@ evidence is a few ranked windows of each reference page, and other pages can als
 import ast
 import hashlib
 import json
-import os
-from collections.abc import Callable
+import platform
+import re
+import subprocess
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from importlib.metadata import distributions
 from pathlib import Path
 from time import perf_counter_ns
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -29,9 +32,11 @@ from uuid import uuid4
 from groundmark.budget import Amount, BudgetRefused, SpendLedger, usd_amount
 from groundmark.config import Credentials, Settings
 from groundmark.eval.datasets import FRAMES
-from groundmark.eval.runner import EXCLUSIONS, Question, flags_for, stage_lock
+from groundmark.eval.runner import EXCLUSIONS, Question, flags_for, question_record
 from groundmark.eval.splits import SPLITS
+from groundmark.evidence import RERANKER_MODEL, RERANKER_REVISION
 from groundmark.models import ResearchResult, StrictOutput
+from groundmark.pricing import EMBEDDING_MODEL
 from groundmark.providers import LLMClient, NebiusClient, ProviderFailure
 from groundmark.research import ResearchFailure, ResearchRunner
 from groundmark.runtime import Calls
@@ -135,11 +140,14 @@ def frames_questions(stage: str, splits: Path = SPLITS) -> list[FramesQuestion]:
     return [index[identifier] for identifier in ids]
 
 
-def stage_ledger(root: Path, stage: str, cap: Amount) -> SpendLedger:
+def stage_ledger(root: Path, stage: str, evaluation: str, cap: Amount) -> SpendLedger:
     if cap.exceeds(PROTOCOL_LIMIT):
         raise ValueError("Stage cap exceeds the FRAMES protocol limit")
     return SpendLedger(
-        root / "spend_ledger.jsonl", PROTOCOL_LIMIT, scope=f"frames-{stage}", scope_limit=cap
+        root / "spend_ledger.jsonl",
+        PROTOCOL_LIMIT,
+        scope=f"frames-{stage}:{evaluation}",
+        scope_limit=cap,
     )
 
 
@@ -183,6 +191,7 @@ def research_arm(name: str, question: FramesQuestion, runner: ResearchRunner) ->
             "answer": "",
             "abstain": True,
             "grade": None,
+            "research_failure": True,
             "stop_reason": str(error),
             "processing_ms": (perf_counter_ns() - started) / 1_000_000,
             "flagged_sources": [],
@@ -201,12 +210,14 @@ def _research_record(
         "answer": answer,
         "abstain": not answer,
         "grade": None,
+        "status": outcome.status,
         "run_id": trace.run_id,
         "stop_reason": trace.stop_reason,
         "queries": [query for round_ in trace.rounds for query in round_.queries],
         "searches": len(trace.rounds),
         "extract_calls": sum(
-            step.action == "extract" and step.status == "executed" for step in trace.trajectory
+            step.action == "extract" and step.status in {"executed", "partial", "failed"}
+            for step in trace.trajectory
         ),
         "tavily_credits": trace.tavily_credits,
         "estimated_usd": trace.estimated_usd,
@@ -277,81 +288,167 @@ class ClosedBook:
         }
 
 
-def _plan_path(directory: Path) -> Path:
-    return directory / ".started"
+def evaluation_directory(root: Path, stage: str, name: str) -> Path:
+    if not re.fullmatch(r"[a-z0-9-]+", name):
+        raise ValueError("Evaluation name must contain only lowercase letters, digits, and hyphens")
+    return root / stage / name
 
 
-def _check_test_plan(directory: Path, plan: dict, resume: bool) -> None:
-    path = _plan_path(directory)
-    if path.is_file():
-        recorded = json.loads(path.read_bytes())
-        if not resume:
-            raise ValueError("TEST already started; pass --resume with the same plan")
-        if recorded != plan:
-            raise ValueError("TEST resume plan differs from the recorded plan")
-        return
-    if resume:
-        raise ValueError("No TEST plan to resume")
-    if any(directory.glob("*.json")):
-        raise ValueError("TEST already has results")
-    with path.open("x", encoding="utf-8") as output:
-        json.dump(plan, output, sort_keys=True)
-    os.chmod(path, 0o600)
+def _digest(value) -> str:
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def current_commit() -> str:
+    try:
+        commit = subprocess.check_output(
+            ["git", "rev-parse", "--verify", "HEAD"], text=True
+        ).strip()
+        dirty = subprocess.check_output(
+            ["git", "--no-optional-locks", "status", "--porcelain", "--untracked-files=no"],
+            text=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        raise ValueError("Could not determine the current commit") from None
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ValueError("Could not determine the current commit")
+    if dirty:
+        raise ValueError("FRAMES commands require a clean tracked working tree")
+    return commit
+
+
+def evaluation_identity(settings: Settings, commit: str) -> dict:
+    packages = sorted((package.metadata["Name"], package.version) for package in distributions())
+    excluded = {
+        "checkpoint_url",
+        "api_url",
+        "otlp_endpoint",
+        "mlflow_tracking_uri",
+        "git_commit_sha",
+        "judge_model",
+    }
+    arms = {}
+    for arm in ARMS:
+        resolved = settings if arm == "A0" else arm_settings(settings, arm)
+        models = {"generator": resolved.model}
+        if arm != "A0":
+            models["embedding"] = EMBEDDING_MODEL
+            if resolved.reranker == "cross-encoder":
+                models.update(reranker=RERANKER_MODEL, reranker_revision=RERANKER_REVISION)
+        arms[arm] = {
+            "settings_sha256": _digest(resolved.model_dump(mode="json", exclude=excluded)),
+            "models": models,
+        }
+    return {
+        "git_commit": commit,
+        "python_version": platform.python_version(),
+        "package_versions_sha256": _digest(packages),
+        "arms": arms,
+    }
+
+
+def read_evaluation(directory: Path, identity: dict | None = None) -> dict | None:
+    path = directory / "evaluation.json"
+    if not path.is_file():
+        if directory.exists():
+            raise ValueError("Evaluation has no evaluation.json")
+        return None
+    record = json.loads(path.read_bytes())
+    if (
+        not isinstance(record, dict)
+        or not isinstance(record.get("identity"), dict)
+        or not isinstance(record.get("plan"), dict)
+    ):
+        raise ValueError("Invalid evaluation.json")
+    if identity is not None and record["identity"] != identity:
+        raise ValueError("FRAMES evaluation identity does not match the current code or settings")
+    return record
+
+
+def validate_stored_grades(rows: Iterable[dict], judge_identity: dict | None) -> None:
+    keys = ("judge_model", "grader_sha256", "judge_commit")
+    for row in rows:
+        for arm in row["arms"].values():
+            if (
+                arm.get("grade") is not None
+                and {key: arm.get(key) for key in keys} != judge_identity
+            ):
+                raise ValueError("Stored grade does not match the evaluation judge identity")
+
+
+def save_plan(
+    directory: Path, identity: dict, plan: dict, previous: dict | None, *, resume: bool
+) -> dict:
+    stage = plan["stage"]
+    if previous is None:
+        if resume:
+            raise ValueError("No evaluation to resume")
+        if stage == "test" and any(
+            path.is_dir() or path.suffix == ".json" or path.name == ".started"
+            for path in directory.parent.iterdir()
+        ):
+            raise ValueError("A TEST evaluation or legacy TEST record already exists")
+        record = {"identity": identity, "plan": plan, "plan_history": [plan]}
+    else:
+        prior = previous["plan"]
+        if stage == "test":
+            if not resume or prior != plan:
+                raise ValueError("TEST requires --resume with its existing plan")
+        elif (
+            stage != prior["stage"]
+            or plan["question_ids"][: len(prior["question_ids"])] != prior["question_ids"]
+            or not set(prior["arms"]) <= set(plan["arms"])
+        ):
+            raise ValueError("Evaluation plan can only append questions or add arms")
+        if plan == prior:
+            return previous
+        record = {**previous, "plan": plan, "plan_history": [*previous["plan_history"], plan]}
+    private_json(directory / "evaluation.json", record)
+    return record
 
 
 def run_frames_stage(
-    stage: str,
+    directory: Path,
     questions: list[FramesQuestion],
     arms: tuple[str, ...],
     research: Callable[[str], ResearchRunner],
     closed_book: Callable[[FramesQuestion], dict] | None,
     ledger: SpendLedger,
-    *,
-    root: Path = ROOT,
-    confirm_test: bool = False,
-    resume: bool = False,
 ) -> int:
     """Run missing arms for each question; never repeat an arm that has a record."""
     if not arms or any(arm not in ARMS for arm in arms):
         raise ValueError(f"Arms must be a subset of {ARMS}")
     if "A0" in arms and closed_book is None:
         raise ValueError("A0 requires a closed-book answerer")
-    if stage == "test" and not confirm_test:
-        raise ValueError("TEST requires --confirm-test")
-    directory = root / stage
     completed = 0
-    with stage_lock(directory):
-        if stage == "test":
-            plan = {"arms": list(arms), "question_ids": [q.id for q in questions]}
-            _check_test_plan(directory, plan, resume)
-        for question in questions:
-            path = directory / f"{hashlib.sha256(question.id.encode()).hexdigest()}.json"
-            row = (
-                json.loads(path.read_bytes())
-                if path.is_file()
-                else {
-                    "question_id": question.id,
-                    "dataset": "frames",
-                    "question": question.text,
-                    "gold": question.gold,
-                    "reasoning_types": list(question.reasoning_types),
-                    "gold_links": list(question.gold_links),
-                    "arms": {},
-                }
-            )
-            for arm in arms:
-                if arm in row["arms"] or ledger.scope_blocked:
-                    continue
-                if arm == "A0":
-                    record = closed_book(question)
-                else:
-                    record = research_arm(arm, question, research(arm))
-                record["arm_label"] = ARM_LABELS[arm]
-                row["arms"][arm] = record
-                private_json(path, row)
-                completed += 1
+    for question in questions:
+        path = question_record(directory, question.id)
+        row = (
+            json.loads(path.read_bytes())
+            if path.is_file()
+            else {
+                "question_id": question.id,
+                "dataset": "frames",
+                "question": question.text,
+                "gold": question.gold,
+                "reasoning_types": list(question.reasoning_types),
+                "gold_links": list(question.gold_links),
+                "arms": {},
+            }
+        )
+        for arm in arms:
             if ledger.scope_blocked:
-                break
+                return completed
+            if arm in row["arms"]:
+                continue
+            record = (
+                closed_book(question) if arm == "A0" else research_arm(arm, question, research(arm))
+            )
+            record["arm_label"] = ARM_LABELS[arm]
+            row["arms"][arm] = record
+            private_json(path, row)
+            completed += 1
     return completed
 
 

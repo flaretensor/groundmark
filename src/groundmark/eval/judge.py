@@ -7,8 +7,9 @@ from uuid import uuid4
 
 from groundmark.budget import BudgetRefused, SpendLedger, usd_amount
 from groundmark.config import Credentials, Settings
+from groundmark.eval.frames import current_commit, validate_stored_grades
 from groundmark.eval.graders import ORIGINAL, Grader, dataset_graders
-from groundmark.eval.runner import ROOT, stage_ledger, stage_lock
+from groundmark.eval.runner import ROOT, result_paths, stage_ledger, stage_lock
 from groundmark.models import StrictOutput
 from groundmark.providers import LLMClient, NebiusClient, ProviderFailure
 from groundmark.runtime import Calls
@@ -98,7 +99,7 @@ def live_judge(settings: Settings, ledger: SpendLedger):
 
 def supersede_grades(path: Path, row: dict) -> None:
     """Move grades from an earlier judge model aside so a new judge can grade the same answers."""
-    keys = ("grade", "grader_template", "grader_sha256")
+    keys = ("grade", "grader_template", "grader_sha256", "judge_model", "judge_commit")
     row.setdefault("superseded_grades", []).append(
         {
             "judge_model": row.pop("judge_model", None),
@@ -111,13 +112,19 @@ def supersede_grades(path: Path, row: dict) -> None:
     )
     for arm in row["arms"].values():
         arm["grade"] = None
-        arm.pop("grader_template", None)
-        arm.pop("grader_sha256", None)
+        for key in keys[1:]:
+            arm.pop(key, None)
     private_json(path, row)
 
 
 def judge_record(
-    path: Path, row: dict, judge: AnswerJudge, *, record_usage=False, regrade=False
+    path: Path,
+    row: dict,
+    judge: AnswerJudge,
+    *,
+    record_usage=False,
+    regrade=False,
+    judge_commit: str | None = None,
 ) -> tuple[int, bool]:
     (grader,) = dataset_graders(row["dataset"])
     graded = [arm for arm in row["arms"].values() if arm["grade"] in LETTERS.values()]
@@ -152,21 +159,60 @@ def judge_record(
         row["judge_model"] = judge.settings.judge_model
         arm["grader_template"] = grader.name
         arm["grader_sha256"] = grader.sha256
+        arm["judge_model"] = judge.settings.judge_model
+        if judge_commit is not None:
+            arm["judge_commit"] = judge_commit
         row.pop("judge_error", None)
         private_json(path, row)
         completed += 1
     return completed, False
 
 
-def judge_stage(directory: Path, judge: AnswerJudge, *, regrade=False) -> int:
+def _bind_evaluation_judge(
+    directory: Path,
+    evaluation: dict,
+    rows: list[tuple[Path, dict]],
+    model: str,
+    commit: str,
+    regrade: bool,
+) -> None:
+    (grader,) = dataset_graders("frames")
+    identity = {"judge_model": model, "grader_sha256": grader.sha256, "judge_commit": commit}
+    prior = evaluation.get("judge_identity")
+    if prior is not None and prior != identity and not regrade:
+        raise ValueError("Evaluation uses a different judge identity; pass --regrade to change it")
+    validate_stored_grades((row for _, row in rows), prior)
+    if prior != identity:
+        for path, row in rows:
+            if any(arm["grade"] is not None for arm in row["arms"].values()):
+                supersede_grades(path, row)
+        private_json(directory / "evaluation.json", {**evaluation, "judge_identity": identity})
+
+
+def judge_stage(
+    directory: Path,
+    judge: AnswerJudge,
+    *,
+    regrade=False,
+    evaluation=None,
+    judge_commit: str | None = None,
+) -> int:
     completed = 0
     with stage_lock(directory):
-        paths = sorted(directory.glob("*.json"))
+        paths = result_paths(directory)
         if not paths:
             raise ValueError("No evaluation results to judge")
-        for path in paths:
-            row = json.loads(path.read_bytes())
-            count, stopped = judge_record(path, row, judge, regrade=regrade)
+        rows = [(path, json.loads(path.read_bytes())) for path in paths]
+        if evaluation is not None:
+            if judge_commit is None:
+                judge_commit = current_commit()
+            _bind_evaluation_judge(
+                directory, evaluation, rows, judge.settings.judge_model, judge_commit, regrade
+            )
+        for path, row in rows:
+            count, stopped = judge_record(
+                path, row, judge, regrade=regrade, judge_commit=judge_commit
+            )
             completed += count
             if stopped:
                 break

@@ -55,6 +55,27 @@ def stage_ledger(root: Path, stage: str) -> SpendLedger:
     return SpendLedger(root / "spend_ledger.jsonl", COMBINED, scope=stage, scope_limit=CAPS[stage])
 
 
+def result_paths(directory: Path) -> list[Path]:
+    return sorted(
+        path
+        for path in directory.glob("*.json")
+        if path.name not in {"evaluation.json", "report.json"}
+    )
+
+
+def question_record(directory: Path, question_id: str) -> Path:
+    return directory / f"{hashlib.sha256(question_id.encode()).hexdigest()}.json"
+
+
+def missing_arm_runs(directory: Path, question_ids: list[str], arms: tuple[str, ...]) -> int:
+    missing = 0
+    for identifier in question_ids:
+        path = question_record(directory, identifier)
+        available = json.loads(path.read_bytes())["arms"] if path.is_file() else {}
+        missing += sum(arm not in available for arm in arms)
+    return missing
+
+
 @contextmanager
 def stage_lock(directory: Path):
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -294,8 +315,7 @@ def run_stage(
             os.close(fd)
         queued = perf_counter_ns()
         for question in questions:
-            key = hashlib.sha256(question.id.encode()).hexdigest()
-            destination = directory / f"{key}.json"
+            destination = question_record(directory, question.id)
             if destination.exists():
                 continue
             before = ledger.scope_total()

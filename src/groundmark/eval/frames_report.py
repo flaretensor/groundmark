@@ -8,7 +8,16 @@ from pathlib import Path
 
 import numpy as np
 
-from groundmark.eval.frames import ARM_LABELS, ARMS, ROOT
+from groundmark.eval.frames import (
+    ARM_LABELS,
+    ARMS,
+    ROOT,
+    current_commit,
+    evaluation_directory,
+    read_evaluation,
+    validate_stored_grades,
+)
+from groundmark.eval.runner import result_paths
 from groundmark.sources import private_json
 
 # (treatment, comparison): the policies each paired difference compares.
@@ -26,9 +35,27 @@ SEED = 42
 Z_ALPHA, Z_BETA = 1.959964, 0.841621  # two-sided alpha 0.05, power 0.8
 
 
+def had_failure(arm: dict) -> bool:
+    return (
+        bool(arm.get("research_failure"))
+        or arm.get("status") in {"provider_error", "budget"}
+        or arm.get("stop_reason")
+        in {
+            "provider_error",
+            "truncation",
+            "budget",
+            "configuration",
+            "invalid_question",
+            "incomplete",
+            "invalid_cache_entry",
+        }
+        or any(not error.get("retried") for error in arm.get("errors", []))
+    )
+
+
 def outcome(arm: dict) -> str:
-    if arm.get("abstain"):
-        return "abstain"
+    if not arm.get("answer", "").strip():
+        return "failed" if had_failure(arm) else "no_answer"
     return {
         "CORRECT": "correct",
         "INCORRECT": "incorrect",
@@ -47,21 +74,29 @@ def _mean(values: list[float]) -> float | None:
     return float(np.mean(values)) if values else None
 
 
-def arm_summary(records: list[dict]) -> dict:
+def arm_summary(records: list[dict], planned: int | None = None) -> dict:
     counts = Counter(outcome(record) for record in records)
     n = len(records)
-    graded = n - counts["ungraded"]
+    planned = n if planned is None else planned
+    missing = planned - n
     attempted = counts["correct"] + counts["incorrect"]
     acquired = [r["gold_acquired"]["recall"] for r in records if r.get("gold_acquired")]
     discovered = [r["gold_discovered"]["recall"] for r in records if r.get("gold_discovered")]
     return {
         "n": n,
+        "planned": planned,
+        "completed": n,
+        "missing": missing,
         "counts": {
             key: counts[key]
-            for key in ("correct", "incorrect", "not_attempted", "abstain", "ungraded")
+            for key in ("correct", "incorrect", "not_attempted", "no_answer", "failed", "ungraded")
         },
-        # Primary: share of all questions answered correctly; abstentions count as not correct.
-        "correct_rate": counts["correct"] / graded if graded and not counts["ungraded"] else None,
+        "answers_after_failure": sum(
+            bool(r.get("answer", "").strip()) and had_failure(r) for r in records
+        ),
+        "correct_rate": counts["correct"] / planned
+        if planned and not missing and not counts["ungraded"]
+        else None,
         "accuracy_when_attempted": counts["correct"] / attempted if attempted else None,
         "tavily_credits": {
             "total": sum(r.get("tavily_credits", 0) for r in records),
@@ -155,25 +190,44 @@ def paired(rows: list[dict], treatment: str, comparison: str) -> dict:
     }
 
 
-def summarize(rows: list[dict]) -> dict:
-    arms = [arm for arm in ARMS if any(arm in row["arms"] for row in rows)]
+def summarize(rows: list[dict], plan: dict | None = None) -> dict:
+    arms = (
+        plan["arms"] if plan else [arm for arm in ARMS if any(arm in row["arms"] for row in rows)]
+    )
+    planned = len(plan["question_ids"]) if plan else None
+    if plan:
+        ids = set(plan["question_ids"])
+        observed = [row["question_id"] for row in rows]
+        if len(set(observed)) != len(observed) or any(
+            row["question_id"] not in ids or not set(row["arms"]) <= set(arms) for row in rows
+        ):
+            raise ValueError("Stored FRAMES runs do not match the evaluation plan")
+    summaries = {
+        arm: arm_summary([row["arms"][arm] for row in rows if arm in row["arms"]], planned)
+        for arm in arms
+    }
     types = sorted({kind for row in rows for kind in row["reasoning_types"]})
     by_type = {}
     for kind in types:
         subset = [row for row in rows if kind in row["reasoning_types"]]
         by_type[kind] = {
-            arm: arm_summary([row["arms"][arm] for row in subset if arm in row["arms"]])[
-                "correct_rate"
-            ]
+            arm: (
+                None
+                if plan and summaries[arm]["correct_rate"] is None
+                else arm_summary(
+                    [row["arms"][arm] for row in subset if arm in row["arms"]],
+                    len(subset) if plan else None,
+                )["correct_rate"]
+            )
             for arm in arms
         } | {"n": len(subset)}
     return {
-        "questions": len(rows),
+        "questions": len(rows) if planned is None else planned,
+        "planned_arm_runs": sum(arm["planned"] for arm in summaries.values()),
+        "completed_arm_runs": sum(arm["completed"] for arm in summaries.values()),
+        "missing_arm_runs": sum(arm["missing"] for arm in summaries.values()),
         "arm_labels": {arm: ARM_LABELS[arm] for arm in arms},
-        "arms": {
-            arm: arm_summary([row["arms"][arm] for row in rows if arm in row["arms"]])
-            for arm in arms
-        },
+        "arms": summaries,
         "not_correct_by_reference_pages_acquired": {
             arm: attribution([row["arms"][arm] for row in rows if arm in row["arms"]])
             for arm in arms
@@ -195,17 +249,45 @@ def summarize(rows: list[dict]) -> dict:
     }
 
 
-def report(stage: str, root: Path = ROOT, mlflow_uri: str = "") -> dict:
-    rows = [json.loads(path.read_bytes()) for path in sorted((root / stage).glob("*.json"))]
-    if not rows:
-        raise ValueError("No FRAMES results to report")
-    summary = summarize(rows) | {"stage": stage}
-    path = root / "reports" / f"{stage}.json"
+def report(
+    stage: str,
+    root: Path = ROOT,
+    mlflow_uri: str = "",
+    *,
+    evaluation: str | None = None,
+    report_commit: str | None = None,
+) -> dict:
+    if evaluation is None:
+        rows = [json.loads(path.read_bytes()) for path in result_paths(root / stage)]
+        if not rows:
+            raise ValueError("No FRAMES results to report")
+        return summarize(rows) | {"stage": stage}
+    if report_commit is None:
+        report_commit = current_commit()
+    directory = evaluation_directory(root, stage, evaluation)
+    record = read_evaluation(directory)
+    if record is None:
+        raise ValueError("No such evaluation")
+    rows = [json.loads(path.read_bytes()) for path in result_paths(directory)]
+    validate_stored_grades(rows, record.get("judge_identity"))
+    summary = (
+        summarize(rows, record["plan"])
+        | record
+        | {
+            "stage": stage,
+            "evaluation": evaluation,
+            "report_commit": report_commit,
+        }
+    )
+    path = directory / "report.json"
     private_json(path, summary)
     if mlflow_uri:
         from groundmark.eval.mlflow_log import log_metrics_artifact
 
-        metrics = {"questions": summary["questions"]}
+        metrics = {
+            key: summary[key]
+            for key in ("questions", "planned_arm_runs", "completed_arm_runs", "missing_arm_runs")
+        }
         for arm, result in summary["arms"].items():
             for key in ("correct_rate", "accuracy_when_attempted", "searches_mean"):
                 if result[key] is not None:
@@ -221,6 +303,11 @@ def report(stage: str, root: Path = ROOT, mlflow_uri: str = "") -> dict:
                 metrics[f"{name}.discordance"] = result["discordance"]
         params = {
             f"grader.{key}.sha256": value for key, value in summary["grader_templates"].items()
-        } | {"judge_models": ",".join(summary["judge_models"])}
+        } | {
+            "judge_models": ",".join(summary["judge_models"]),
+            "evaluation": evaluation,
+            "evaluation_identity": json.dumps(record["identity"], sort_keys=True),
+            "report_commit": report_commit,
+        }
         log_metrics_artifact(mlflow_uri, f"groundmark-frames-{stage}", path, params, metrics)
     return summary

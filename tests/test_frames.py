@@ -12,7 +12,9 @@ from groundmark.eval.frames import (
     FramesQuestion,
     arm_settings,
     gold_recall,
+    read_evaluation,
     run_frames_stage,
+    save_plan,
     stage_ledger,
     wiki_key,
 )
@@ -20,6 +22,7 @@ from groundmark.eval.frames_report import mcnemar_p, paired, required_n, summari
 from groundmark.eval.judge import AnswerJudge, judge_stage
 from groundmark.eval.splits import FRAMES_DEV, FRAMES_TEST_POOL, frames_split
 from groundmark.models import TokenUsage
+from groundmark.pricing import LEGACY_JUDGE_MODEL
 from groundmark.providers import EmbeddingResponse, ExtractionResponse
 from groundmark.research import ResearchRunner
 
@@ -81,18 +84,39 @@ def test_frames_split_is_seeded_disjoint_and_ordered():
 
 def test_stage_cap_cannot_exceed_protocol_limit(tmp_path):
     with pytest.raises(ValueError, match="protocol limit"):
-        stage_ledger(tmp_path, "dev", usd_amount(PROTOCOL_LIMIT.credits + 1, 1))
+        stage_ledger(tmp_path, "dev", "run", usd_amount(PROTOCOL_LIMIT.credits + 1, 1))
 
 
-def test_cli_requires_caps_and_test_limit_before_credentials(monkeypatch):
-    def forbidden(**_):
-        pytest.fail("credentials requested")
-
-    monkeypatch.setattr(Credentials, "load", forbidden)
+def test_cli_requires_caps_and_test_limit_before_credentials(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(Credentials, "load", lambda **_: pytest.fail("credentials requested"))
+    monkeypatch.setattr("groundmark.eval.frames.ROOT", tmp_path)
+    monkeypatch.setattr("groundmark.eval.frames.current_commit", lambda: "x")
+    monkeypatch.setattr(
+        "groundmark.eval.frames.evaluation_identity", lambda _, commit: {"git_commit": commit}
+    )
+    monkeypatch.setattr("groundmark.eval.frames.frames_questions", lambda _: [QUESTION])
     with pytest.raises(SystemExit, match="2"):
-        main(["frames-run", "--stage", "dev", "--live"])
+        main(["frames-run", "--stage", "dev", "--evaluation", "run", "--live"])
+    args = [
+        "frames-run",
+        "--stage",
+        "test",
+        "--evaluation",
+        "run",
+        "--live",
+        "--cap-credits",
+        "1",
+        "--cap-usd",
+        "0.1",
+    ]
+    with pytest.raises(SystemExit, match="^1$"):
+        main(args)
+    assert capsys.readouterr().err.endswith("TEST requires --confirm-test\n")
     with pytest.raises(SystemExit, match="1"):
-        main(["frames-run", "--stage", "test", "--live", "--cap-credits", "1", "--cap-usd", "0.1"])
+        main([*args, "--confirm-test"])
+    assert (
+        capsys.readouterr().err == "TEST requires --limit: the first n questions of the TEST pool\n"
+    )
 
 
 def _runner(settings, ledger, arm, search):
@@ -136,12 +160,14 @@ def test_arms_run_independently_resume_and_grade(settings, tmp_path):
 
     closed_llm = ScriptedLLM(ClosedBookAnswer=[{"answer": "Perhaps 2019 [S1]"}])
     closed = ClosedBook(settings, Credentials("", ""), ledger, closed_llm)
-    root = tmp_path / "eval"
-    count = run_frames_stage(
-        "dev", [QUESTION], ("A0", "A1", "A2", "A3", "A4"), research, closed, ledger, root=root
-    )
+    directory = tmp_path / "dev" / "run"
+    arms = ("A0", "A1", "A2", "A3", "A4")
+    identity = {"git_commit": "recorded"}
+    plan = {"stage": "dev", "question_ids": [QUESTION.id], "arms": list(arms)}
+    evaluation = save_plan(directory, identity, plan, None, resume=False)
+    count = run_frames_stage(directory, [QUESTION], arms, research, closed, ledger)
     assert count == 5
-    (path,) = (root / "dev").glob("*.json")
+    (path,) = (p for p in directory.glob("*.json") if p.name != "evaluation.json")
     row = json.loads(path.read_bytes())
     arms = row["arms"]
     assert arms["A0"]["answer"] == "Perhaps 2019" and arms["A0"]["tavily_credits"] == 0
@@ -158,63 +184,59 @@ def test_arms_run_independently_resume_and_grade(settings, tmp_path):
     assert all(searches[arm].options["max_results"] == 10 for arm in ("A1", "A2", "A3"))
     assert all("PairJudgments" not in str(record) for record in arms.values())
 
-    # A second invocation never repeats an arm that already has a record.
-    assert run_frames_stage("dev", [QUESTION], ("A1",), research, closed, ledger, root=root) == 0
+    assert run_frames_stage(directory, [QUESTION], ("A1",), research, closed, ledger) == 0
 
     grades = ScriptedLLM(Grade=[{"grade": "B"}] + [{"grade": "A"}] * 4)
     judge = AnswerJudge(settings, Credentials("", ""), ledger, grades)
-    assert judge_stage(root / "dev", judge) == 5
+    judge_commit = "grading"
+    assert judge_stage(directory, judge, evaluation=evaluation, judge_commit=judge_commit) == 5
     summary = summarize([json.loads(path.read_bytes())])
     assert summary["arms"]["A0"]["correct_rate"] == 0
     assert summary["arms"]["A3"]["correct_rate"] == 1
     assert summary["paired"]["A1-A0"]["only_treatment_correct"] == 1
     assert summary["correct_rate_by_reasoning_type"]["Temporal reasoning"]["n"] == 1
     assert summary["judge_models"] == [settings.judge_model]
-
-
-def test_test_stage_records_plan_and_refuses_reruns(settings, tmp_path):
-    ledger = SpendLedger(
-        tmp_path / "ledger.jsonl", PROTOCOL_LIMIT, scope="frames-test", scope_limit=usd_amount(9, 1)
+    other = AnswerJudge(
+        settings.model_copy(update={"judge_model": LEGACY_JUDGE_MODEL}),
+        Credentials("", ""),
+        ledger,
+        ScriptedLLM(Grade=[{"grade": "A"}] * 5),
     )
-    closed = ClosedBook(
-        settings, Credentials("", ""), ledger, ScriptedLLM(ClosedBookAnswer=[{"answer": "2024"}])
-    )
-    root = tmp_path / "eval"
-    with pytest.raises(ValueError, match="confirm"):
-        run_frames_stage("test", [QUESTION], ("A0",), None, closed, ledger, root=root)
-    run_frames_stage(
-        "test", [QUESTION], ("A0",), None, closed, ledger, root=root, confirm_test=True
-    )
-    with pytest.raises(ValueError, match="already started"):
-        run_frames_stage(
-            "test", [QUESTION], ("A0",), None, closed, ledger, root=root, confirm_test=True
-        )
-    with pytest.raises(ValueError, match="differs"):
-        run_frames_stage(
-            "test",
-            [QUESTION],
-            ("A0", "A1"),
-            None,
-            closed,
-            ledger,
-            root=root,
-            confirm_test=True,
-            resume=True,
-        )
+    evaluation = read_evaluation(directory)
+    with pytest.raises(ValueError, match="--regrade"):
+        judge_stage(directory, other, evaluation=evaluation, judge_commit=judge_commit)
     assert (
-        run_frames_stage(
-            "test",
-            [QUESTION],
-            ("A0",),
-            None,
-            closed,
-            ledger,
-            root=root,
-            confirm_test=True,
-            resume=True,
+        judge_stage(
+            directory, other, regrade=True, evaluation=evaluation, judge_commit=judge_commit
         )
-        == 0
+        == 5
     )
+    graded = json.loads(path.read_bytes())
+    assert graded["arms"]["A0"]["judge_commit"] == judge_commit
+    assert graded["superseded_grades"][0]["arms"]["A0"]["grade"] == "INCORRECT"
+
+
+def test_evaluations_bind_identity_and_keep_test_plan_frozen(tmp_path):
+    directory = tmp_path / "test" / "run"
+    directory.parent.mkdir()
+    identity = {"git_commit": "original"}
+    plan = {"stage": "test", "question_ids": [QUESTION.id], "arms": ["A0"]}
+    legacy = directory.parent / "legacy.json"
+    legacy.touch()
+    with pytest.raises(ValueError, match="legacy TEST"):
+        save_plan(directory, identity, plan, None, resume=False)
+    legacy.unlink()
+    record = save_plan(directory, identity, plan, None, resume=False)
+    with pytest.raises(ValueError, match="identity does not match"):
+        read_evaluation(directory, {"git_commit": "other"})
+    with pytest.raises(ValueError, match="requires --resume"):
+        save_plan(directory, identity, plan, record, resume=False)
+    with pytest.raises(ValueError, match="existing plan"):
+        save_plan(directory, identity, plan | {"arms": ["A0", "A1"]}, record, resume=True)
+    with pytest.raises(ValueError, match="TEST evaluation"):
+        save_plan(directory.with_name("other"), identity, plan, None, resume=False)
+    stored = read_evaluation(directory, identity)
+    assert save_plan(directory, identity, plan, stored, resume=True) == record
 
 
 def row(index, left, right):
@@ -222,8 +244,8 @@ def row(index, left, right):
     return {
         "reasoning_types": ["Numerical reasoning"],
         "arms": {
-            "A3": {"abstain": False, "grade": grade[left]},
-            "A1": {"abstain": False, "grade": grade[right]},
+            "A3": {"answer": "response", "grade": grade[left]},
+            "A1": {"answer": "response", "grade": grade[right]},
         },
     }
 
@@ -242,53 +264,39 @@ def test_paired_contrast_statistics():
     assert required_n(0.0, 0.3) is None
 
 
-def test_frames_judge_regrades_answers_from_another_judge_model(settings, tmp_path):
-    from groundmark.pricing import JUDGE_MODEL, LEGACY_JUDGE_MODEL
-
-    ledger = SpendLedger(
-        tmp_path / "ledger.jsonl",
-        PROTOCOL_LIMIT,
-        scope="frames-smoke",
-        scope_limit=usd_amount(0, 1),
-    )
-    stage = tmp_path / "eval" / "smoke"
-    stage.mkdir(parents=True)
-    path = stage / "q.json"
-    old = {"grade": "CORRECT", "grader_template": "simpleqa_verified", "grader_sha256": "old"}
-    row = {
-        "dataset": "frames",
-        "question": "When did the plant open?",
-        "gold": "2024",
-        "judge_model": LEGACY_JUDGE_MODEL,
-        "arms": {
-            "A0": {"answer": "2019", "abstain": False} | old,
-            "A1": {"answer": "2024", "abstain": False} | old,
-            "A2": {"answer": "", "abstain": True, "grade": None},
-        },
-    }
-    path.write_text(json.dumps(row))
-    assert settings.judge_model == JUDGE_MODEL
-    llm = ScriptedLLM(Grade=[{"grade": "B"}, {"grade": "A"}])
-    judge = AnswerJudge(settings, Credentials("", ""), ledger, llm)
-    with pytest.raises(ValueError, match="--regrade"):
-        judge_stage(stage, judge)
-    assert json.loads(path.read_bytes()) == row
-
-    assert judge_stage(stage, judge, regrade=True) == 2
-    graded = json.loads(path.read_bytes())
-    assert graded["judge_model"] == JUDGE_MODEL
-    assert [graded["arms"][arm]["grade"] for arm in ("A0", "A1", "A2")] == [
-        "INCORRECT",
-        "CORRECT",
-        None,
+def test_report_counts_failed_empty_answers_and_preserves_the_plan_denominator(tmp_path):
+    directory = tmp_path / "dev" / "run"
+    identity = {"git_commit": "original"}
+    first = {"stage": "dev", "question_ids": ["1"], "arms": ["A1"]}
+    prior = save_plan(directory, identity, first, None, resume=False)
+    plan = first | {"question_ids": ["1", "2", "3"], "arms": ["A1", "A2"]}
+    assert save_plan(directory, identity, plan, prior, resume=False)["plan_history"] == [
+        first,
+        plan,
     ]
-    assert graded["arms"]["A0"]["grader_sha256"] != "old"
-    (superseded,) = graded["superseded_grades"]
-    assert superseded == {"judge_model": LEGACY_JUDGE_MODEL, "arms": {"A0": old, "A1": old}}
-
-    # Grades from the current judge are kept; a repeated regrade makes no calls.
-    assert judge_stage(stage, judge, regrade=True) == 0
-    assert json.loads(path.read_bytes()) == graded
+    rows = [
+        {
+            "question_id": "1",
+            "reasoning_types": [],
+            "arms": {
+                "A1": {"answer": "", "stop_reason": "truncation"},
+                "A2": {"answer": ""},
+            },
+        },
+        {
+            "question_id": "2",
+            "reasoning_types": [],
+            "arms": {
+                "A1": {"answer": "2024", "grade": "CORRECT", "status": "provider_error"},
+            },
+        },
+    ]
+    a1 = summarize(rows, plan)["arms"]["A1"]
+    assert (a1["planned"], a1["completed"], a1["missing"], a1["correct_rate"]) == (3, 2, 1, None)
+    assert a1["counts"]["failed"] == a1["answers_after_failure"] == 1
+    legacy = summarize(rows)["arms"]
+    assert legacy["A1"]["correct_rate"] == 0.5
+    assert legacy["A2"]["counts"]["no_answer"] == 1
 
 
 def test_report_counts_answers_that_name_source_ids_in_prose():
