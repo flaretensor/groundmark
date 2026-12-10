@@ -9,7 +9,7 @@ from urllib.parse import unquote, urlsplit
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from groundmark.budget import BudgetRefused
 from groundmark.evidence import Reranker, prepare_verification
@@ -316,9 +316,7 @@ class _CachedSearch(BaseModel):
 
     retrieved_at: str = Field(min_length=1)
     results: list[_CachedSearchResult]
-    invalid_results: int = Field(
-        default=0, ge=0, validation_alias=AliasChoices("invalid_results", "malformed_results")
-    )
+    invalid_results: int = Field(default=0, ge=0)
 
 
 def _replay(path: Path, context: GraphContext, query: str) -> tuple[SearchResponse, str, bool]:
