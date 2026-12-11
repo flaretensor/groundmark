@@ -29,7 +29,7 @@ case "${1:-}" in
             printf '%s\n' 'Docker daemon unavailable' >&2
             exit 1
         fi
-        mkdir -p -m 700 .artifacts .cache/compose-runtime
+        mkdir -p -m 700 .artifacts .cache/compose-runtime .data/{postgres,mlflow,prometheus,grafana}
         mkdir -p -- "${HF_HOME:-$HOME/.cache/huggingface}"
         ss -ltn >/dev/null
         if [[ ! -f $ports ]] || [[ -z $(docker compose --project-name groundmark ps -q --status running) ]]; then
