@@ -44,7 +44,7 @@ def test_screen_renders_claims_sources_and_trace(monkeypatch, outcome):
     assert [tab.label for tab in app.tabs] == ["Ask", "Search details"]
     app.button(key="example_0").click().run()
     assert not app.exception
-    assert app.text_area[0].value == EXAMPLES[0]
+    assert app.text_input[0].value == EXAMPLES[0]
     assert not [button for button in app.button if button.key == "example_0"]
     assert [item.value for item in app.subheader] == [
         "Answer",
@@ -64,9 +64,9 @@ def test_screen_renders_claims_sources_and_trace(monkeypatch, outcome):
         for row in app.markdown
     )
     labels = [item.label for item in app.expander]
-    assert labels[0] == ":green-badge[Supported] The plant opened in 2024."
-    assert labels[1] == ":primary-background[**1**] Example source · example.org"
-    assert labels[2] == ":primary-background[**2**] Unread source · example.org"
+    assert labels[0] == ":blue-badge[Supported] The plant opened in 2024."
+    assert labels[1] == '[1](https://example.org/ "Example source") Example source · example.org'
+    assert labels[2] == '[2](https://example.org/ "Unread source") Unread source · example.org'
     assert "Full trace (JSON)" not in labels
     captions = [row.value for row in app.caption]
     assert "1 shown to the model · 1 retrieved only" in captions
@@ -149,7 +149,7 @@ def test_empty_question_does_not_start(monkeypatch):
     app = AppTest.from_file(UI).run()
     app.button[0].click().run()
     assert [warning.value for warning in app.warning] == ["Enter a question first."]
-    assert app.text_area[0].proto.max_chars == 1024
+    assert app.text_input[0].proto.max_chars == 1024
     assert not app.error
     assert not app.exception
 

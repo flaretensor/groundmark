@@ -71,7 +71,7 @@ PROGRESS = {
 }
 FOLLOW_UP = "Running a follow-up search…"
 STATUS = {
-    "supported": ("green", "Supported"),
+    "supported": ("blue", "Supported"),
     "conflicting": ("orange", "Conflicting evidence"),
     "refuted": ("red", "Refuted"),
     "not_enough_evidence": ("gray", "Not enough evidence"),
@@ -116,55 +116,93 @@ CITATIONS = re.compile(r"(?:[ \t]*\[S[0-9]+\])+")
 MENTION = re.compile(r"\[?\b(S[0-9]+)\b\]?")
 
 STYLES = """<style>
-    [data-testid="stMainBlockContainer"]{max-width:768px;padding:3rem 24px 2rem}
+    :root{font-synthesis:none}
+    b,strong{font-weight:500!important}
+    [data-testid="stMainBlockContainer"]{padding:48px 24px 32px}
+    [data-testid="stHeading"] h1{font-size:24px;line-height:32px;font-weight:400}
+    [data-testid="stHeading"] h3{font-size:16px;line-height:24px;font-weight:500}
     [data-testid="stCaptionContainer"],[data-testid="stCaptionContainer"] p,
-    [role="tooltip"],[role="tooltip"] p{color:#1f1f1f!important;opacity:1}
-    [data-testid="stCaptionContainer"] p{font-size:15px}
-    .st-key-answer_stats [data-testid="stCaptionContainer"] p{font-size:13px}
-    [data-testid="stExpanderDetails"] [data-testid="stCaptionContainer"] p{font-size:13px;
-        color:#5f6368!important}
-    [data-testid="stMainBlockContainer"] [data-testid="stMarkdownContainer"] :is(p,li){
-        line-height:1.45}
-    .st-key-answer_text [data-testid="stMarkdownContainer"] p{margin-bottom:.6rem}
-    [data-testid="stTooltipIcon"],[data-testid="stTooltipIcon"] button{color:#5f6368;opacity:1}
+    [data-testid="stTooltipIcon"],[data-testid="stTooltipIcon"] button{
+        color:#474747;opacity:1}
+    [data-testid="stCaptionContainer"] p{font-size:12px;line-height:16px}
+    [data-testid="stMarkdownContainer"] :is(p,li),
+    [data-testid="stExpander"] summary p,[data-testid="stExpander"] [data-testid="stText"]{
+        font-size:14px;line-height:20px}
+    .st-key-answer_text [data-testid="stMarkdownContainer"] p{
+        font-size:16px;line-height:24px;margin-bottom:8px}
+    [role="tooltip"]{color:#1B1B1B}
     [role="tooltip"] p{margin-bottom:0}
     [role="tooltip"] [data-testid="stMarkdownContainer"]{margin-bottom:0}
-    [role="tooltip"] p+p{margin-top:.5em}
-    [data-testid="stTextAreaRootElement"]{background:#fff;border:1px solid #c7cace;
-        border-radius:16px;box-shadow:0 2px 8px #1f1f1f0a}
-    [data-testid="stTextArea"] textarea{font-size:17px;background:transparent;border:0;
-        padding:12px 14px}
-    [data-testid="stTextArea"] textarea::placeholder{color:#6b7177;opacity:1}
+    [role="tooltip"] p+p{margin-top:8px}
+    [data-testid="stForm"] [data-testid="stHorizontalBlock"]{
+        flex-wrap:nowrap;align-items:center}
+    [data-testid="stForm"] [data-testid="stColumn"]:first-child{
+        flex:1 1 0;width:auto;min-width:0}
+    [data-testid="stForm"] [data-testid="stColumn"]:last-child{flex:0 0 80px;width:80px;min-width:0}
+    .st-key-question [data-testid="stTextInputRootElement"]{
+        height:56px;border:0;box-shadow:none;border-radius:9999px;background:#E8E8E8}
+    .st-key-question [data-testid="stTextInputRootElement"]:focus-within{
+        outline:2px solid #BA0E06;outline-offset:4px}
+    .st-key-question [data-testid="InputInstructions"]{display:none}
+    .st-key-question input{background:transparent}
+    .st-key-question input{
+        height:56px;min-width:0;padding:0 16px;color:#1B1B1B;font-size:16px;line-height:24px}
+    .st-key-question input::placeholder{color:#474747;opacity:1}
+    [data-testid="stFormSubmitButton"] button,[data-testid="stButton"] button{
+        height:40px;min-height:40px;border-radius:9999px}
+    [data-testid="stFormSubmitButton"] button{background:#BA0E06;color:#FFFFFF}
+    [data-testid="stFormSubmitButton"] button:hover{background:#BA0E06;color:#FFFFFF}
+    [data-testid="stFormSubmitButton"] button p,[data-testid="stButton"] button p,[role="tab"] p{
+        font-size:14px;line-height:20px;font-weight:500}
+    [role="tab"]{color:#474747}
+    [role="tab"][aria-selected="true"]{color:#BA0E06}
+    [data-testid="stTabs"] [role="tablist"]{border-bottom-color:#C6C6C6}
+    [data-testid="stMarkdownContainer"] a{
+        background:#E8E8E8;color:#BA0E06;border-radius:8px;text-decoration:none}
+    [data-testid="stMarkdownContainer"] a:hover{background:#E2E2E2}
     :is(.st-key-answer_text,[class*="st-key-claim_"],.st-key-conflicts)
-        [data-testid="stMarkdownContainer"] a{background:#fdecea;color:#a8190d;font-size:12px;
-        font-weight:600;border-radius:6px;padding:1px 6px;text-decoration:none;
-        white-space:nowrap}
-    :is(.st-key-answer_text,[class*="st-key-claim_"],.st-key-conflicts)
-        [data-testid="stMarkdownContainer"] a:hover{background:#fbd5d0}
-    [class*="st-key-source_"] [data-testid="stMarkdownContainer"] a{color:#a8190d;
-        text-decoration:none}
-    [class*="st-key-source_"] [data-testid="stMarkdownContainer"] a:hover{text-decoration:underline}
-    [data-testid="stExpander"] details{border:0;background:#f5f5f5;border-radius:12px}
-    [data-testid="stExpander"] [data-testid="stText"]{font-family:inherit;font-size:14.5px;
-        line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
-    [data-testid="stExpander"] blockquote{border-left:3px solid #df2f1f;margin:.25rem 0;
-        padding:.1rem .75rem}
-    [data-testid="stExpander"] blockquote p{color:#1f1f1f}
-    [data-testid="stExpanderDetails"] [data-testid="stVerticalBlock"]{gap:.4rem}
-    [data-testid="stExpander"] [data-testid="stMarkdownContainer"]{margin-bottom:0}
-    [data-testid="stExpander"] [data-testid="stMarkdownContainer"] p{font-size:15px;
-        margin-bottom:0}
-    [data-testid="stExpanderDetails"] hr{margin:.5rem 0}
-    .st-key-examples .stButton button{background:#fff;color:#1f1f1f;border:1px solid #dfe1e4;
-        border-radius:10px;text-align:left}
-    .st-key-examples .stButton button:hover{border-color:#df2f1f;color:#a8190d}
+        [data-testid="stMarkdownContainer"] a,
+    [class*="st-key-source_"] summary a{
+        display:inline-block;font-size:11px;line-height:16px;font-weight:500;
+        padding:0 8px;white-space:nowrap}
+    [class*="st-key-source_"] summary a{
+        background:#E8E8E8;color:#BA0E06;border-radius:8px;text-decoration:none}
+    [class*="st-key-source_"] summary a:hover{background:#E2E2E2}
+    [data-testid="stExpander"] details{
+        border:1px solid #C6C6C6;background:#F9F9F9;border-radius:12px}
+    [data-testid="stExpander"] details[open] > summary{border-bottom-color:#C6C6C6}
+    [data-testid="stExpander"] [data-testid="stText"]{
+        font-family:inherit;white-space:pre-wrap;overflow-wrap:anywhere}
+    [data-testid="stMarkdownContainer"] blockquote{
+        border-left:3px solid #BA0E06;margin:4px 0;padding:4px 12px}
+    [data-testid="stMarkdownContainer"] blockquote,
+    [data-testid="stMarkdownContainer"] blockquote :is(p,span){color:#1B1B1B}
+    [data-testid="stExpanderDetails"] [data-testid="stVerticalBlock"]{gap:8px}
+    [data-testid="stExpander"] [data-testid="stMarkdownContainer"],
+    [data-testid="stExpander"] [data-testid="stMarkdownContainer"] p{margin-bottom:0}
+    [data-testid="stExpanderDetails"] hr{margin:8px 0}
+    hr{border-color:#C6C6C6}
+    [data-testid="stAlert"] [role="alert"]{border-radius:12px}
+    [data-testid="stAlert"] [role="alert"]:has([data-testid="stAlertContentError"]){
+        background:#FFDAD6;color:#93000A}
+    [data-testid="stAlert"] [role="alert"]:has(
+        :is([data-testid="stAlertContentWarning"],[data-testid="stAlertContentInfo"])){
+        background:#E8E8E8;color:#1B1B1B}
+    .st-key-examples .stButton button{
+        height:auto;min-height:32px;padding:4px 12px;background:transparent;color:#474747;
+        border:1px solid #C6C6C6;border-radius:8px;text-align:left;white-space:normal}
+    .st-key-examples .stButton button:hover{
+        background:transparent;color:#474747;border-color:#777777}
     @keyframes groundmark-spin{to{transform:rotate(360deg)}}
-    .groundmark-phase{display:flex;align-items:center;gap:8px;font-size:15px;color:#1f1f1f}
-    .groundmark-phase::before{content:"";width:14px;height:14px;border:2px solid #df2f1f33;
-        border-top-color:#df2f1f;border-radius:50%;animation:groundmark-spin .8s linear infinite}
-    @media (max-width:640px){
-        [data-testid="stMainBlockContainer"]{padding:1.5rem 16px 2rem}
-        [data-testid="stTextArea"] textarea{font-size:16px}
+    .groundmark-phase{display:flex;align-items:center;gap:8px;font-size:14px;line-height:20px}
+    .groundmark-phase::before{content:"";width:14px;height:14px;border:2px solid #C6C6C6;
+        border-top-color:#BA0E06;border-radius:50%;animation:groundmark-spin .8s linear infinite}
+    @media (width < 600px){
+        [data-testid="stMainBlockContainer"]{padding:24px 16px 32px}
+        [data-testid="stForm"] [data-testid="stHorizontalBlock"]{
+            flex-direction:column;align-items:stretch}
+        [data-testid="stForm"] [data-testid="stColumn"]:is(:first-child,:last-child){
+            flex:0 0 auto;width:100%}
     }
     </style>"""
 
@@ -332,7 +370,7 @@ def _render_claim(
 
 
 def _render_source(key: str, number: int, source: Source, status: str, page_read: bool) -> None:
-    title = f":primary-background[**{number}**] {_escape(source.title)}"
+    title = f"{_link(str(number), source)} {_escape(source.title)}"
     if domain := _domain(source.url):
         title += f" · {_escape(domain)}"
     with st.expander(title, key=key):
@@ -582,10 +620,9 @@ def _render_research(client: ResearchClient | None) -> None:
     with st.form("ask_form", border=False):
         question_col, submit_col = st.columns([6, 1], vertical_alignment="bottom", gap="small")
         with question_col:
-            question = st.text_area(
+            question = st.text_input(
                 "Question",
                 placeholder=PLACEHOLDER,
-                height=80,
                 max_chars=MAX_QUESTION_CHARS,
                 key="question",
                 label_visibility="collapsed",

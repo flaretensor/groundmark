@@ -3,6 +3,8 @@
 !uv.lock
 !src/
 !src/**
+!scripts/
+!scripts/brand_ui.py
 !.streamlit/
 !.streamlit/config.toml
 .env*
