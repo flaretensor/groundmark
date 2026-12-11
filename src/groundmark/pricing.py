@@ -1,12 +1,7 @@
 from dataclasses import dataclass
 
 MODEL = "nvidia/Nemotron-3.5-Super-VL"
-# The answer judge was compared with gpt-oss-120b and three other candidates on the same 600
-# human-labeled EVOUNA pairs with the simpleqa_verified rubric (2026-12-04). MiniMax agreed with
-# the human labels most often (94.3% vs 90.7-92.8%) and cost least per call; paired differences
-# against gpt-oss-120b and GLM were within noise, while Gemma and Qwen were significantly worse.
 JUDGE_MODEL = "MiniMaxAI/MiniMax-M3.1-Flash"
-# The original judge. Its EVOUNA run and earlier evaluation grades stay valid as recorded.
 LEGACY_JUDGE_MODEL = "openai/gpt-oss-120b"
 EMBEDDING_MODEL = "Qwen/Qwen3-Embedding-8B"
 CATALOG_RETRIEVED = "2026-11-20"
@@ -16,7 +11,6 @@ NANOS_PER_DOLLAR = 1_000_000_000
 
 @dataclass(frozen=True)
 class Price:
-    # Nanodollars per token, so reservations and settlements use exact integers.
     input: int
     cached: int
     output: int
@@ -30,9 +24,6 @@ class Price:
         )
 
 
-# Answer-judge candidates for validation against human labels: every catalog text model priced
-# at or below LEGACY_JUDGE_MODEL for both input and output, excluding the Nemotron family that
-# writes the answers. Prices are the Nebius catalog values on 2026-12-04.
 JUDGE_CANDIDATES = (
     "google/gemma-3-27b-it",
     "Qwen/Qwen3-30B-A3B-Instruct-2507",

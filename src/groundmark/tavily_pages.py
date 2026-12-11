@@ -35,7 +35,6 @@ class TavilyPageFetcher:
         self.cache_dir = calls.settings.cache_dir / "extract"
 
     def _cache_key(self, url: str) -> Path:
-        # Keep Markdown revisions independent of old plain-text snapshots.
         digest = hashlib.sha256((canonical_url(url) or url).encode()).hexdigest()
         return self.cache_dir / f"markdown-basic-{digest}.json"
 

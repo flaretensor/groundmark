@@ -45,7 +45,6 @@ def _load(model: str, cache: Path) -> NLIModel:
 def source_spans(text: str) -> list[tuple[int, int]]:
     spans = []
     start = 0
-    # PROVISIONAL: inherited local span scoring width 300 and stride 240, unjustified, debt.
     while start < len(text):
         end = min(start + 300, len(text))
         if text[start:end].strip():
@@ -114,7 +113,6 @@ class LocalNLIVerifier:
                         local, _ = scorer.score(passages, [claim.text] * len(spans))
                         best = max(range(len(local)), key=lambda i: local[i][label])
                         start, end = spans[best]
-                        # span/verdict alignment not validated
                         refs = [unit.unit_id for unit, a, b in offsets if a < end and start < b]
                     judgment = PairJudgment(
                         claim_id=claim.claim_id,

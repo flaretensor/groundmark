@@ -8,13 +8,9 @@ from typing import Literal
 from markdown_it import MarkdownIt
 from pydantic import BaseModel, Field
 
-# PROVISIONAL: existing bound on the rendered text kept per page, unjustified, debt.
-# It now counts rendered unit text, so Markdown link targets no longer consume it.
 PAGE_CHAR_LIMIT = 200_000
-# PROVISIONAL: storage bound on raw Markdown per revision, about 3x the longest page seen
-# in the 15-page Tavily Extract sample (315,366 characters); bounds memory, not evidence.
 RAW_CHAR_LIMIT = 1_048_576
-WINDOW_CHARS = 1200  # Provisional: carried over from the snippet-era pipeline; not tuned
+WINDOW_CHARS = 1200
 
 UnitType = Literal["heading", "paragraph", "list_item", "table_row", "table_caption", "block"]
 HeaderStatus = Literal["gfm", "inferred", "unknown", "width_mismatch"]
@@ -70,14 +66,6 @@ def make_revision(
     *,
     url: str = "",
 ) -> SourceRevision:
-    """Keep whole evidence units within the rendered-text bound.
-
-    Raw Markdown is stored up to RAW_CHAR_LIMIT. Units are kept in document order while
-    their rendered text fits PAGE_CHAR_LIMIT; the first unit that does not fit and every
-    later unit are dropped, so no row or paragraph is cut. If the raw bound cut the page,
-    the last unit is dropped as well because it may be partial. truncated_at_chars is the
-    raw offset where retained evidence ends.
-    """
     raw_cut = len(content) > RAW_CHAR_LIMIT
     retained = content[:RAW_CHAR_LIMIT]
     revision = SourceRevision(
@@ -119,7 +107,6 @@ def _code_end(text: str, start: int) -> int:
 
 
 def _link(text: str, start: int) -> tuple[int, str] | None:
-    """Return the end and visible label of an inline link or image."""
     bracket = start + int(text.startswith("![", start))
     pos = bracket + 1
     depth = 1
@@ -167,7 +154,6 @@ def _link(text: str, start: int) -> tuple[int, str] | None:
 
 
 def _inline(text: str) -> Iterator[tuple[str, str, bool]]:
-    """Yield original pieces, visible text, and unprotected cell boundaries."""
     pos = 0
     while pos < len(text):
         char = text[pos]
@@ -203,7 +189,6 @@ def _plain_cell(text: str) -> str:
 
 
 def split_cells(line: str) -> list[str]:
-    """Split the inside of a pipe-delimited row, keeping empty and surplus cells."""
     cells = []
     parts = []
     for original, _, boundary in _inline(line.strip()[1:-1]):
@@ -253,7 +238,6 @@ def _table_units(lines, offsets, start, end, table_id, heading_path):
     units = []
     for index, cells in rows:
         if index in separators:
-            # Punctuation stays covered by the adjacent unit's raw span, never a cited row.
             if units:
                 units[-1].end = offsets[index + 1]
             continue
@@ -275,7 +259,6 @@ def _table_units(lines, offsets, start, end, table_id, heading_path):
             )
         )
     if not units:
-        # A block of delimiters has no row that could carry its punctuation.
         units.append(_block(offsets[start], offsets[end], heading_path))
     return units
 
@@ -301,7 +284,6 @@ def coverage_ok(content: str, units: Iterable[EvidenceUnit]) -> bool:
 
 
 def _segment(content: str) -> list[EvidenceUnit]:
-    # CommonMark line maps count CR, LF and CRLF; Python splitlines also counts Unicode LS etc.
     lines = re.findall(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+\Z", content)
     offsets = list(accumulate(map(len, lines), initial=0))
     blocks = [("block", index, 0) for index in range(len(lines))]
@@ -314,7 +296,6 @@ def _segment(content: str) -> list[EvidenceUnit]:
         "fence": ("block", 4),
         "html_block": ("block", 4),
     }
-    # TODO: sentence units are a follow-up decision.
     tokens = MarkdownIt("commonmark").parse(content)
     for token_index, token in enumerate(tokens):
         if token.type not in kinds or not token.map:
@@ -337,7 +318,6 @@ def _segment(content: str) -> list[EvidenceUnit]:
             and stripped.endswith("|")
         )
         if blocks[index][2] < 4 and ("|" in line or "<" in line):
-            # Inline HTML and ungrouped pipe syntax retain their original block text.
             if sum(boundary for _, _, boundary in _inline(line)) >= 2 or re.search(
                 r"</?[A-Za-z][\w:-]*(?:\s[^<>]*)?/?>", line
             ):
@@ -440,7 +420,7 @@ def render_units_with_offsets(
     for unit in ordered:
         addition = _lines_for(unit, revision, previous, include_ids)
         if previous:
-            cursor += 1  # newline between chunks
+            cursor += 1
         text = "\n".join(addition)
         lines.append(text)
         prefix = len("…\n") if addition[0] == "…" and len(addition) > 1 else 0

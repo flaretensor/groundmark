@@ -30,19 +30,9 @@ from groundmark.telemetry import RunTelemetry
 T = TypeVar("T")
 Output = TypeVar("Output", bound=BaseModel)
 
-# NVIDIA's model card for Nemotron-3.5-Super-VL recommends temperature 1.0 and top_p 0.95 for
-# text. The output ceiling guards against runaway generation and bounds the reserved worst case;
-# it is not a target length.
 RECOMMENDED_SAMPLING = {MODEL: (1.0, 0.95)}
 GENERATOR_MAX_TOKENS = 32_768
-# The judge candidates were compared with an 8,192-token ceiling at temperature 0; keeping both
-# means the measured agreement still describes the configured judge.
 JUDGE_MAX_TOKENS = 8_192
-# Retry schedule of the OpenAI Python SDK, which Nebius's rate-limit guide relies on for busy
-# endpoints ("retry with exponential backoff and random jitter"): up to two retries, waits of
-# 0.5 s doubling to at most 8 s, each shortened by up to 25% at random, and a server's Retry-After
-# honored up to two minutes. Tavily's rate-limit guide likewise says to wait the Retry-After
-# value when a response includes one.
 MAX_RETRIES = 2
 INITIAL_RETRY_DELAY = 0.5
 MAX_RETRY_DELAY = 8.0
@@ -199,8 +189,6 @@ class Calls:
     ) -> Output:
         resolved = model or self.settings.model
         judge = resolved in JUDGE_MODELS
-        # Judges run in their provider-default mode, where most reason before answering, so they
-        # get the reasoning-call timeout.
         reasoning = thinking or judge
         if temperature is None:
             temperature, top_p = RECOMMENDED_SAMPLING.get(resolved, (None, None))

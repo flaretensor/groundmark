@@ -9,8 +9,6 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from groundmark.nli import NLI_MODELS
 from groundmark.pricing import COMPLETION_MODELS, JUDGE_MODEL, MODEL
 
-# Nearest power of two at or above the longest question in the pinned evaluation
-# benchmarks (FRAMES 801, SimpleQA Verified 325, Seal-Hard 310 characters).
 MAX_QUESTION_CHARS = 1024
 
 
@@ -31,15 +29,9 @@ class Settings(BaseSettings):
     max_searches: Annotated[int, Field(ge=1)] = Field(
         3, validation_alias=AliasChoices("GROUNDMARK_MAX_SEARCHES", "GROUNDMARK_MAX_ROUNDS")
     )
-    # Upper bound on discovery results per search, mapped onto each provider's own limit;
-    # providers may return fewer. 10 is Tavily's documented default (range 0-20).
     max_results: Annotated[int, Field(ge=1, le=20)] = 10
     max_question_chars: Annotated[int, Field(ge=1)] = MAX_QUESTION_CHARS
-    # "model": the agent writes the first query; "question": the request is the first query.
     first_query: Literal["model", "question"] = "model"
-    # "synthesized": the model's cited answer, the form FRAMES evaluates, with each claim's
-    # check shown beside it when verify_claims is on. "supported_only": the answer is
-    # rebuilt from claims that passed the check (the hackathon submission's behavior).
     answer_mode: Literal["supported_only", "synthesized"] = "synthesized"
     verify_claims: bool = True
     max_extract_calls: Annotated[int, Field(ge=0)] = 1

@@ -61,7 +61,6 @@ def group_p95(groups: ClaimGroups, values: np.ndarray) -> np.ndarray:
     order = np.argsort(values)
     sorted_values = values[order]
     cumulative = groups.weights[:, groups.group_index[order]].cumsum(axis=1)
-    # Interpolate between the two ranks in each bootstrap sample's expanded pair list.
     rank = 0.95 * (cumulative[:, -1] - 1)
     low = np.floor(rank)
     left = sorted_values[(cumulative > low[:, None]).argmax(axis=1)]

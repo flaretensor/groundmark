@@ -196,8 +196,6 @@ def derive_arms(state: State, context: GraphContext, question: Question) -> dict
             for claim in first.get("synthesis", {}).get("claims", [])
             for sid in claim["source_ids"]
         }
-        # A/B synthesis has seen only first-search snippets. B independently selects
-        # pages by its own citations and can reuse a byte-identical revision for that URL.
         first_context.revisions.update(
             {
                 source["canonical_url"]: context.revisions[source["canonical_url"]]
@@ -401,7 +399,6 @@ def live_runner(settings: Settings, ledger: SpendLedger) -> ResearchRunner:
     if not credentials.nebius.get_secret_value() or not credentials.tavily.get_secret_value():
         raise ResearchFailure("configuration")
     return ResearchRunner(
-        # Arms B and D are defined on the Supported-only answer, whatever the product default.
         settings.model_copy(
             update={
                 "exclude_domains": EXCLUSIONS,

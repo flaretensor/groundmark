@@ -1,5 +1,3 @@
-"""The frozen quote-gated protocol of the hosted DRUID checker benchmark (commit 4c4fa12)."""
-
 import json
 import unicodedata
 from collections import Counter
@@ -136,7 +134,6 @@ class LegacyQuoteVerifier:
                 SYSTEM,
                 prompt,
                 thinking=True,
-                # The archived DRUID checker protocol: keep its sampling and output ceiling.
                 temperature=0.2,
                 max_tokens=8192,
                 model=self.calls.settings.resolved_checker_model,

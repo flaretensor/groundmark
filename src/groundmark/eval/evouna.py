@@ -92,13 +92,10 @@ def sample_groups(pairs: list[Pair]) -> dict[tuple[str, bool], list[Pair]]:
 
 
 def selected_pairs(strata: dict, n: int) -> list[Pair]:
-    # Round-robin across human-label and dataset strata keeps preflight inside every retained prefix.
     return [strata[key][i] for i in range(n) for key in STRATA if i < len(strata[key])]
 
 
 def stage_name(judge_model: str = JUDGE_MODEL, probe: int = 0) -> str:
-    """Each judge model and probe has its own stage, so caps and receipts never mix."""
-    # The original judge keeps the unsuffixed stage that holds its earlier receipts.
     legacy = judge_model == LEGACY_JUDGE_MODEL
     name = STAGE if legacy else f"{STAGE}-{judge_model.replace('/', '--')}"
     return f"{name}-probe" if probe else name
@@ -129,8 +126,6 @@ def grade_pair(
     run_id = f"{directory.name}:{key}"
     if path.exists():
         cached = json.loads(path.read_bytes())
-        # An interrupted call may or may not have been billed, so it is retried only on request;
-        # its reservation stays in the ledger at the worst-case amount.
         if not (retry_unconfirmed and cached.get("state") == "pending"):
             return cached
         already_reserved = already_reserved - {run_id}
@@ -215,7 +210,6 @@ def collect(
 
     full_sample = selected_pairs(strata, N_PER_STRATUM)
     if probe:
-        # Compatibility probe: the first pairs of the same sample with the first template only.
         stop = batches(iter((pair, graders[0]) for pair in full_sample[:probe]))
         return list(recorded.values()), {}, 0, stop
     if len(full_sample) < PREFLIGHT:
@@ -289,7 +283,6 @@ def summarize(records, eligible, graders, price=PRICE) -> dict:
                 for system in EVOUNA_JUDGES
             },
         }
-    # Template disagreement needs both rubrics graded on the same pairs.
     paired = disagreements(records, names) if len(names) == 2 else None
     return {"templates": report, "paired_disagreements": paired}
 
@@ -330,7 +323,6 @@ def run_validation(
     strata = sample_groups(eligible)
     graders = dataset_graders("evouna")
     if template is not None:
-        # One template halves the cost when only that rubric is in use (FRAMES uses one).
         graders = tuple(grader for grader in graders if grader.name == template)
         if not graders:
             raise ValueError(f"Unknown EVOUNA template: {template}")
@@ -347,7 +339,6 @@ def run_validation(
         "initial_n": N_PER_STRATUM,
     }
     if judge_model != LEGACY_JUDGE_MODEL or probe:
-        # The gpt-oss-120b run predates this setting and was graded with 1,024 tokens.
         config["max_output_tokens"] = 8192
     if probe:
         config["probe_pairs"] = probe

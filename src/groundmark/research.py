@@ -33,7 +33,6 @@ EXAMPLES = (
 class Options(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    # "max_rounds" is the name from the fixed plan-and-assess loop; it is still accepted.
     max_searches: Annotated[
         int | None, Field(ge=1, validation_alias=AliasChoices("max_searches", "max_rounds"))
     ] = None
@@ -79,7 +78,6 @@ class ResearchRunner:
         eval_hook: Callable[[State, GraphContext], dict[str, list[dict]] | None] | None = None,
         oracle_urls: list[str] | None = None,
     ) -> ResearchResult:
-        """Run the agent. oracle_urls is evaluation-only: acquire those pages, never search."""
         if len(question) > self.settings.max_question_chars or not question.strip():
             raise ResearchFailure("invalid_question")
 

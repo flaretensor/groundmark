@@ -60,7 +60,7 @@ class DatasetFile:
                     tmp.write(chunk)
             tmp.flush()
             self.verify(Path(tmp.name))
-            os.link(tmp.name, path)  # Publish complete data without overwriting a cache entry.
+            os.link(tmp.name, path)
 
     def read(self, cache: Path = CACHE) -> list[dict]:
         path = self.path(cache)

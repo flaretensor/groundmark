@@ -17,7 +17,6 @@ NEBIUS_URL = "https://api.tokenfactory.nebius.com/v1/"
 
 
 def retry_after_seconds(headers) -> float | None:
-    """The server-directed wait in seconds, read as the OpenAI Python SDK reads it."""
     if headers is None:
         return None
     for header, divisor in (("retry-after-ms", 1000), ("retry-after", 1)):
@@ -90,7 +89,6 @@ class CompletionRequest:
         }
 
     def estimated_input(self) -> int:
-        # UTF-8 byte count plus room for the provider's message and schema templates.
         return 1024 + len(
             json.dumps(
                 [self.system, self.prompt, self.response_format()], ensure_ascii=False
@@ -107,14 +105,6 @@ class Completion:
 
 @dataclass(frozen=True)
 class SearchResult:
-    """Provider-neutral discovery record.
-
-    Only the URL is required: it is the one field every web search API returns and the
-    only one document acquisition needs. Titles, snippets, scores and dates differ across
-    providers, so they stay optional and an adapter leaves them empty when absent.
-    List order is the provider's ranking.
-    """
-
     url: str
     title: str | None = None
     snippet: str | None = None
@@ -123,7 +113,6 @@ class SearchResult:
 
     @classmethod
     def coerce(cls, item: "SearchResult | dict") -> "SearchResult | None":
-        """Accept an adapter record or a legacy/test mapping with Tavily-style keys."""
         if isinstance(item, SearchResult):
             return item
         if not isinstance(item, dict) or not isinstance(item.get("url"), str):
@@ -180,9 +169,7 @@ class SearchClient(Protocol):
         *,
         exclude_domains: tuple[str, ...] = (),
         max_results: int = 10,
-    ) -> SearchResponse:
-        """Return at most max_results ranked SearchResult records; fewer is valid."""
-        ...
+    ) -> SearchResponse: ...
 
 
 class ExtractionClient(Protocol):
@@ -200,11 +187,8 @@ class NebiusClient:
     def complete(self, request: CompletionRequest) -> Completion:
         thinking = {"enable_thinking": request.thinking}
         if request.thinking:
-            # Keep reasoning enabled while reserving room for the structured response.
             thinking["medium_effort"] = True
-        # Judges run in their provider-default reasoning mode so candidates are compared alike.
         extra = None if request.model in JUDGE_MODELS else {"chat_template_kwargs": thinking}
-        # Unset sampling values fall back to the provider's defaults for the model.
         sampling = {
             key: value
             for key, value in (("temperature", request.temperature), ("top_p", request.top_p))

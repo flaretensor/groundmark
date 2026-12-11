@@ -26,7 +26,6 @@ if TYPE_CHECKING:
 
 RERANKER_MODEL = "cross-encoder/ms-marco-MiniLM-L6-v2"
 RERANKER_REVISION = "233902d25c440f23af6f7d6e94d2946bac0bee0a"
-# Provisional values carried over from the snippet-era pipeline; not yet tuned.
 EMBEDDING_BATCH_SIZE = 32
 CROSS_ENCODER_BATCH_SIZE = 16
 CANDIDATE_WINDOWS = 20
@@ -62,7 +61,6 @@ class CrossEncoderReranker:
 
 
 def acquire(sources: list[Source], context: GraphContext, notes: list[str]) -> dict[str, str]:
-    """Fetch missing revisions once. The registry retains exact pages outside graph state."""
     missing = {
         source.canonical_url: source
         for source in sources
@@ -133,7 +131,6 @@ def _rank(
     windows = unit_windows(revision.units, revision)
     if not windows or not queries:
         return []
-    # Ranking cannot change the selected evidence if all windows fit the document-order union.
     if len(windows) == 1 or (union_in_document_order and len(windows) <= SELECTED_WINDOWS):
         return windows
     vectors = _vectorize(context, [window.text for window in windows] + queries)

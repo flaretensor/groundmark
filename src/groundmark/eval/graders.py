@@ -23,8 +23,6 @@ DATASET_GRADERS = {
     "seal_hard": ("sealqa",),
     "seal_0": ("sealqa",),
     "evouna": ("simpleqa_verified", "sealqa"),
-    # FRAMES has no published grader in this repository; the SimpleQA Verified rubric is the
-    # one validated against EVOUNA human labels here (short-answer equivalence only).
     "frames": ("simpleqa_verified",),
 }
 

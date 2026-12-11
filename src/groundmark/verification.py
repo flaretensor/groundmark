@@ -69,7 +69,6 @@ class Verifier(Protocol):
 
 
 def schema_for_units(exposed_ids: list[str]) -> type[PairJudgments]:
-    # The provider sees the enum; retain unexpected strings locally to record invalid references.
     class RequestJudgments(PairJudgments):
         @classmethod
         def model_json_schema(cls, *args, **kwargs):
@@ -95,7 +94,6 @@ def failed_pair(
         source_id=source.source_id,
         revision_sha256=revision.exact_content_sha256 if revision else None,
         exposed_unit_ids=evidence.exposed_unit_ids if evidence else [],
-        # Compatibility projection for legacy readers; no semantic verdict was returned.
         verdict="not_enough_info",
         accepted_verdict=None,
         raw_verdict=None,
@@ -192,7 +190,6 @@ class NebiusVerifier:
     ) -> list[PairVerification]:
         if not claims or not sources:
             return []
-        # PROVISIONAL: inherited four concurrent source requests, uncalibrated for unit windows.
         with ThreadPoolExecutor(max_workers=4) as pool:
             futures = [
                 pool.submit(
@@ -288,7 +285,6 @@ def strip_markers(text: str, allowed: set[str], stripped: list[str]) -> str:
 
 
 def plain_claim_text(text: str) -> str:
-    """Drop citation markers, including lists like [S1, S2], from claim text."""
     text = re.sub(r"\[\s*[Ss]\d+(?:\s*[,;]\s*[Ss]?\d+)*\s*\]", "", text)
     text = re.sub(r"\s+([.,;:!?])", r"\1", text)
     return re.sub(r"\s{2,}", " ", text).strip()

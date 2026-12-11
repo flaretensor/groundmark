@@ -117,11 +117,6 @@ def sealqa_split(hard: list[dict], seal_0: list[dict]) -> dict:
     }
 
 
-# PROVISIONAL sizes. DEV 50 estimates the arms' discordance rate to about +/-0.13 at 0.3
-# and surfaces failure groups of at least 10% (5 expected cases); it is not powered.
-# The TEST pool of 300 is an ordered list: a run takes its first n, with n chosen from
-# DEV discordance before TEST is opened (n of about 103 for a 15-point effect at
-# discordance 0.30, about 194 for 10 points at 0.25; alpha 0.05, power 0.8).
 FRAMES_DEV = 50
 FRAMES_TEST_POOL = 300
 

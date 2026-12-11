@@ -85,8 +85,6 @@ class ScriptedSearch:
 
 @pytest.fixture
 def settings(tmp_path):
-    # Most agent tests exercise claim checking through the Supported-only answer; tests of
-    # the synthesized product default set answer_mode explicitly.
     return Settings(
         _env_file=None,
         answer_mode="supported_only",

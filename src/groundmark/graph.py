@@ -114,7 +114,6 @@ class GraphContext:
     revisions: dict[str, SourceRevision] = field(default_factory=dict)
     question_parts: dict[str, list[str]] = field(default_factory=dict)
     reranker: Reranker | None = None
-    # Evaluation-only oracle: acquire these pages instead of searching.
     oracle_urls: list[str] | None = None
 
     def safe(self, value: str) -> str:
@@ -185,7 +184,6 @@ def decide(state: State, context: GraphContext) -> State:
     if context.oracle_urls is not None:
         return _oracle_decision(state, context)
     if not previous and settings.first_query == "question":
-        # Baseline policy: the request text itself is the first search query.
         action = Action(
             action="search",
             query=state["question"],
@@ -259,7 +257,6 @@ def _page_title(url: str) -> str:
 
 
 def _oracle_decision(state: State, context: GraphContext) -> State:
-    """Acquire the supplied pages once, then finish; no search or model decision."""
     if state.get("trajectory"):
         return {"stop_reason": "completed" if state.get("sources") else "no_sources"}
     timestamp = datetime.now(UTC).isoformat()
@@ -347,8 +344,6 @@ def _replay(path: Path, context: GraphContext, query: str) -> tuple[SearchRespon
         if item is None or not canonical_url(item.url) or context.safe(item.url) != item.url:
             invalid_results += 1
             continue
-        # A Tavily snippet is up to three chunks of about 500 characters (basic search docs) and
-        # reaches the model whole; the 5,000-character cut only guards against an abnormal one.
         items.append(
             {
                 "url": item.url,
@@ -395,7 +390,6 @@ def search(state: State, context: GraphContext, query: str) -> State:
             url = canonical_url(item["url"])
             content = item.get("content") or ""
             digest = text_digest(content) if content.strip() else None
-            # A result needs only a URL; an absent snippet is not a reason to drop it.
             if not url or url in urls or digest in content_hashes:
                 continue
             score = item.get("score")
@@ -553,9 +547,6 @@ def verify(state: State, context: GraphContext) -> State:
     selected_ids = set(state.get("synthesis_sources", []))
     cited = {source_id for claim in output.claims for source_id in claim.source_ids}
     read = [source for source in _get_sources(state) if source.source_id in selected_ids]
-    # Claims are checked against fetched pages only. Cited pages are fetched below; uncited
-    # sources are checked only if the agent already fetched them, so a source that was never
-    # fetched yields no pair rather than an "evidence unavailable" failure per claim.
     sources = [
         source
         for source in read

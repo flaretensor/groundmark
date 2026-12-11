@@ -195,7 +195,6 @@ def _link(label: str, source: Source | None, url: str | None = None) -> str:
 
 
 def _numbers(result: ResearchResult) -> dict[str, int]:
-    """Number sources for display: cited in the answer, then read, then retrieved only."""
     known = [source.source_id for source in result.sources]
     read = set(result.trace.synthesis_source_ids)
     cited = [match[2] for match in CITATION.finditer(result.summary) if match[2] in known]
@@ -208,7 +207,6 @@ def _numbers(result: ResearchResult) -> dict[str, int]:
 
 
 def _plain(text: str, numbers: dict[str, int]) -> str:
-    """Replace internal source IDs that the model wrote into free text."""
 
     def replace(match: re.Match) -> str:
         if match[1] not in numbers:

@@ -205,7 +205,6 @@ def test_unanswerable_finish_yields_zero_claims_and_explicit_gap(settings):
         Action=[decision(query="first"), decision("finish", rationale=reason)],
         Synthesis=[synthesis(summary="", insufficient=True) | {"missing_information": [reason]}],
     )
-    # Snippets reach the model whole up to the 5,000-character guard.
     search = ScriptedSearch([snippet(content=reason + " text" * 1000 + " beyond the guard")])
     result = ResearchRunner(settings, llm=llm, search=search).run("Who won the 2030 award?")
 
@@ -285,7 +284,6 @@ def test_usd_budget_blocks_synthesis_after_search(settings):
     search = ScriptedSearch([snippet()])
     capped = settings.model_copy(update={"max_extract_calls": 0})
     result = ResearchRunner(capped, llm=llm, search=search).run(
-        # Between the decide call's worst case (about $0.0302) and synthesis's (about $0.0310).
         "When?",
         Options(max_searches=1, max_cost=0.0306),
     )
@@ -602,7 +600,6 @@ def test_synthesis_bounds_context_preserves_query_coverage_and_rejects_unseen_id
     } == {"S1"}
     opening, headcount = result.claims
     assert opening.status == "supported"
-    # Only the fetched page is checked; the nine read-but-unfetched sources add no pairs.
     assert opening.verification_status == "complete"
     assert len(opening.pairs) == len(headcount.pairs) == 1
     assert opening.pairs[0].accepted_verdict == "supports"
@@ -768,8 +765,6 @@ def test_product_default_answers_with_the_cited_synthesis_and_checks_claims(sett
     search = ScriptedSearch([snippet(content="The plant opened in 2025.")])
     synthesized = settings.model_copy(update={"answer_mode": "synthesized"})
     result = ResearchRunner(synthesized, llm=llm, search=search).run("When?")
-    # The model's cited answer is shown as written; the check annotates it rather than
-    # removing the refuted claim.
     assert result.summary == "The plant opened in 2024 [S1]."
     assert result.claims[0].status == "refuted"
     assert result.trace.answer_mode == "synthesized"

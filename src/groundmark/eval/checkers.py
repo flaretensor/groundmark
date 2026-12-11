@@ -66,7 +66,6 @@ def local_punkt() -> None:
                 output = target / filename
                 if not output.exists():
                     output.write_bytes(archive.read(f"punkt_tab/english/{filename}"))
-    # MiniCheck checks for legacy Punkt data at import, then uses punkt_tab.
     legacy = path / "tokenizers/punkt"
     if not (legacy / "README").is_file():
         legacy.mkdir(parents=True, exist_ok=True)
@@ -115,9 +114,6 @@ def _minicheck(model_dir: Path, kind: str, dtype: str):
         AutoTokenizer,
     )
 
-    # Pin and load locally in the requested dtype. Official MiniCheck @
-    # b58b9fa69acbd1015ec970fa65dd752413a053d2, minicheck/{minicheck,inference}.py,
-    # constructs from mutable "main" and chooses its device placement itself.
     inferencer = Inferencer.__new__(Inferencer)
     inferencer.model_name = kind
     inferencer.tokenizer = AutoTokenizer.from_pretrained(model_dir, local_files_only=True)
@@ -132,8 +128,6 @@ def _minicheck(model_dir: Path, kind: str, dtype: str):
     if kind == "flan-t5-large" and dtype == "bfloat16":
 
         def float_logits(_model, _inputs, output):
-            # The official scorer ends by converting its softmax output to NumPy.
-            # NumPy cannot represent PyTorch bfloat16 tensors.
             output.logits = output.logits.float()
             return output
 
@@ -186,8 +180,6 @@ def _factcg(model_dir: Path, dtype: str):
     tokenizer.pad_token = tokenizer.eos_token
 
     def score(doc: str, claim: str):
-        # FactCG @ 41f185413312ed9b3904ec03963fe899693498e0
-        # factcg/inference.py and factcg/utils.py (preprocessing and positive class).
         chunks, current, words = [], [], 0
         for sentence in sent_tokenize(doc):
             n_words = len(word_tokenize(sentence))

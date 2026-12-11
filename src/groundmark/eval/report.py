@@ -68,7 +68,6 @@ def _recorded_trace_latency(root: Path, run_id: str | None) -> float | None:
         return None
     receipt = ParquetFile(path)
     if "latency_ms" in receipt.schema_arrow.names and receipt.metadata.num_rows:
-        # The product run receipt stores trace.total_latency_ms as latency_ms.
         return receipt.read(columns=["latency_ms"])[0][0].as_py()
     return None
 
@@ -141,9 +140,7 @@ def summarize(rows: list[dict]) -> dict:
         "questions": total,
         "arms": by_arm,
         "paired": {f"{a}-{b}": _paired(rows, a, b) for a, b in PAIRS},
-        # Eval rows store time since batch start in latency_ms.
         "cumulative_batch_ms": _latency_quantiles(rows, "latency_ms"),
-        # Per-question wall time includes extra A/B processing and grading when run inline.
         "processing_ms": _latency_quantiles(rows, "processing_ms"),
         "graph_ms": _latency_quantiles(rows, "graph_ms"),
         "total_latency_ms": _latency_quantiles(rows, "total_latency_ms"),

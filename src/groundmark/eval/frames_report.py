@@ -1,5 +1,3 @@
-"""Summaries for FRAMES arm runs: correctness, cost, latency, retrieval and paired contrasts."""
-
 import json
 import re
 from collections import Counter
@@ -20,7 +18,6 @@ from groundmark.eval.frames import (
 from groundmark.eval.runner import result_paths
 from groundmark.sources import private_json
 
-# (treatment, comparison): the policies each paired difference compares.
 CONTRASTS = (
     ("A3", "A1", "agent loop vs single search with the request text"),
     ("A2", "A1", "agent-written query vs request text, one search each"),
@@ -28,11 +25,10 @@ CONTRASTS = (
     ("A4", "A3", "reference pages vs agent loop"),
     ("A1", "A0", "search vs no search"),
 )
-# A source ID left in prose, such as "S21 reports", after citation markers are stripped.
 SOURCE_ID_TEXT = re.compile(r"\bS\d+\b")
 RESAMPLES = 10_000
 SEED = 42
-Z_ALPHA, Z_BETA = 1.959964, 0.841621  # two-sided alpha 0.05, power 0.8
+Z_ALPHA, Z_BETA = 1.959964, 0.841621
 
 
 def had_failure(arm: dict) -> bool:
@@ -121,7 +117,6 @@ def arm_summary(records: list[dict], planned: int | None = None) -> dict:
 
 
 def attribution(records: list[dict]) -> dict:
-    """Split answers that were not correct by how many reference pages the arm acquired."""
     buckets = Counter()
     for record in records:
         if outcome(record) in {"correct", "ungraded"} or not record.get("gold_acquired"):
@@ -140,7 +135,6 @@ def attribution(records: list[dict]) -> dict:
 
 
 def mcnemar_p(b: int, c: int) -> float | None:
-    """Exact two-sided McNemar test on discordant pairs."""
     n = b + c
     if n == 0:
         return None
@@ -149,7 +143,6 @@ def mcnemar_p(b: int, c: int) -> float | None:
 
 
 def required_n(delta: float, discordance: float) -> int | None:
-    """Connor (1987) paired-proportion sample size for the observed effect and discordance."""
     if delta == 0 or discordance <= delta**2:
         return None
     root = Z_ALPHA * sqrt(discordance) + Z_BETA * sqrt(discordance - delta**2)

@@ -112,7 +112,6 @@ def test_evouna_preflight_budget_plan_preserves_prefixes():
     assert evouna.plan_after_preflight(strata, 9_000_000, LIMIT) == 125
     assert evouna.plan_after_preflight(strata, 24_000_000, LIMIT) == 0
     assert evouna.selected_pairs(strata, 125) == all_pairs[:500]
-    # One template halves the projected cost of the same sample.
     assert evouna.plan_after_preflight(strata, 9_000_000, LIMIT, templates=1) == 150
     assert evouna.plan_after_preflight(strata, 24_000_000, LIMIT, templates=1) == 75
 
@@ -161,7 +160,6 @@ def test_judge_models_and_probes_have_separate_stages_and_ledgers(tmp_path):
         for probe in (0, 10)
     }
     assert len(names) == 10 and evouna.stage_name(LEGACY_JUDGE_MODEL) == evouna.STAGE
-    # The new default keeps its existing candidate stage, so its completed receipts are reused.
     assert evouna.stage_name() == f"{evouna.STAGE}-{JUDGE_MODEL.replace('/', '--')}"
     spent = validation_ledger(tmp_path, LIMIT)
     spent.reserve("run", "completion", LIMIT, LIMIT)
@@ -175,7 +173,6 @@ def test_probe_grades_only_first_pairs_with_first_template(settings, tmp_path):
         prompts = []
 
         def complete(self, request):
-            # Judges get the reasoning-call ceiling so normal reasoning is never cut off.
             assert (request.max_tokens, request.timeout) == (8192, settings.thinking_on_timeout)
             assert (request.temperature, request.top_p) == (0, None)
             self.prompts.append(request.prompt)
@@ -234,7 +231,6 @@ def test_single_template_summary_and_interrupted_call_retry(settings, tmp_path):
     key = evouna.digest(f"{pair.id}:{grader.name}")
     path = directory / "responses" / f"{key}.json"
     path.parent.mkdir(parents=True)
-    # An interrupted call leaves a pending record and an unsettled reservation.
     path.write_text('{"state": "pending", "attempts": [{}]}')
     reserved = {f"{directory.name}:{key}"}
     assert evouna.grade_pair(pair, grader, directory, judge, reserved)["state"] == "pending"

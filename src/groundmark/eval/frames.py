@@ -1,19 +1,3 @@
-"""FRAMES evaluation: does model-directed search beat a matched single search?
-
-Each question runs through independent arms that share the generator, the synthesis prompt,
-the extraction cap and the evidence selection. They differ only in how evidence is found:
-
-A0  no search: the generator answers from its own knowledge (diagnostic only)
-A1  one search whose query is the request text, then optional extraction (baseline)
-A2  one search whose query the agent writes, then optional extraction (rephrasing)
-A3  the agent loop with up to three searches (iteration)
-A4  the FRAMES reference Wikipedia pages, extracted and ranked (diagnostic)
-
-The arms follow different trajectories, so a paired difference compares two policies end to
-end; it does not by itself attribute the gap to one component. A4 is not an upper bound: its
-evidence is a few ranked windows of each reference page, and other pages can also answer.
-"""
-
 import ast
 import hashlib
 import json
@@ -67,9 +51,6 @@ ARM_SETTINGS = {
     "A4": {"first_query": "model", "max_searches": 1},
 }
 LEAK_PATTERNS = ("frames-benchmark", "google/frames")
-# Guard for the whole FRAMES protocol, not spending authority. It is the upper estimate for
-# smoke (60 credits), DEV (550 credits, $4.10) and a 150-question TEST of A1-A3 (1,200
-# credits, $9), rounded up. Each live stage also needs an explicit, smaller stage cap.
 PROTOCOL_LIMIT = usd_amount(2000, 15)
 CLOSED_BOOK_SYSTEM = (
     "Answer the question from your own knowledge; no sources are available. Return a single "
@@ -96,7 +77,6 @@ class FramesQuestion:
 
 
 def wiki_key(url: str) -> str | None:
-    """Normalize a Wikipedia article URL to language/title; None for other URLs."""
     try:
         parts = urlsplit(url.strip())
     except ValueError:
@@ -234,8 +214,6 @@ def _research_record(
 
 @dataclass
 class ClosedBook:
-    """A0: the same generator and sampling settings as synthesis, without sources."""
-
     settings: Settings
     credentials: Credentials
     ledger: SpendLedger
@@ -416,7 +394,6 @@ def run_frames_stage(
     closed_book: Callable[[FramesQuestion], dict] | None,
     ledger: SpendLedger,
 ) -> int:
-    """Run missing arms for each question; never repeat an arm that has a record."""
     if not arms or any(arm not in ARMS for arm in arms):
         raise ValueError(f"Arms must be a subset of {ARMS}")
     if "A0" in arms and closed_book is None:

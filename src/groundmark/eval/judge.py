@@ -67,7 +67,6 @@ class AnswerJudge:
                 search_client=None,
                 retry_statuses=self.retry_statuses,
             )
-            # Temperature 0 is the setting under which the judge candidates were compared.
             response = calls.structured(
                 "judge", Grade, SYSTEM, prompt, model=self.settings.judge_model, temperature=0
             )
@@ -98,7 +97,6 @@ def live_judge(settings: Settings, ledger: SpendLedger):
 
 
 def supersede_grades(path: Path, row: dict) -> None:
-    """Move grades from an earlier judge model aside so a new judge can grade the same answers."""
     keys = ("grade", "grader_template", "grader_sha256", "judge_model", "judge_commit")
     row.setdefault("superseded_grades", []).append(
         {

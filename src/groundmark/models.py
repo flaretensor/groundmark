@@ -215,7 +215,6 @@ class SpanRecord(BaseModel):
 class ResearchTrace(BaseModel):
     run_id: str
     model: str
-    # Traces written before the setting existed composed the answer from supported claims.
     answer_mode: Literal["supported_only", "synthesized"] = "supported_only"
     plan_rationale: str = ""
     rounds: list[SearchRound] = Field(default_factory=list)
