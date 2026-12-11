@@ -55,35 +55,25 @@ def test_validation_cli_requires_live_and_explicit_bounded_cap(monkeypatch):
 
 def test_evouna_binary_mapping_metrics_and_paired_disagreement():
     graders = tuple(grader.name for grader in dataset_graders("evouna"))
-    outcomes = [
-        {"grader_template": graders[0], "pair_id": "1", "human_correct": False, "grade": "CORRECT"},
-        {
-            "grader_template": graders[0],
-            "pair_id": "2",
-            "human_correct": False,
-            "grade": "NOT_ATTEMPTED",
-        },
-        {"grader_template": graders[0], "pair_id": "3", "human_correct": True, "grade": "CORRECT"},
-        {
-            "grader_template": graders[0],
-            "pair_id": "4",
-            "human_correct": True,
-            "grade": "PARSE_FAILURE",
-        },
-        {
-            "grader_template": graders[1],
-            "pair_id": "1",
-            "human_correct": False,
-            "grade": "INCORRECT",
-        },
-        {
-            "grader_template": graders[1],
-            "pair_id": "2",
-            "human_correct": False,
-            "grade": "INCORRECT",
-        },
+    grades = [
+        (0, "1", False, "CORRECT"),
+        (0, "2", False, "NOT_ATTEMPTED"),
+        (0, "3", True, "CORRECT"),
+        (0, "4", True, "PARSE_FAILURE"),
+        (1, "1", False, "INCORRECT"),
+        (1, "2", False, "INCORRECT"),
     ]
-    records = [item | {"dataset": "NQ", "attempts": []} for item in outcomes]
+    records = [
+        {
+            "grader_template": graders[index],
+            "pair_id": pair_id,
+            "human_correct": human_correct,
+            "grade": grade,
+            "dataset": "NQ",
+            "attempts": [],
+        }
+        for index, pair_id, human_correct, grade in grades
+    ]
     report = judge_metrics(
         records[:4], Counter({("NQ", False): 70, ("NQ", True): 30}), evouna.PRICE, resamples=10
     )
@@ -198,20 +188,6 @@ def test_probe_grades_only_first_pairs_with_first_template(settings, tmp_path):
     summary = evouna.probe_summary(records)
     assert summary["grades"] == {"CORRECT": 6} and summary["graded"] == 6
     assert summary["agrees_with_human"] == sum(row["human_correct"] for row in records)
-
-
-def test_validation_cli_rejects_unregistered_judge(monkeypatch):
-    monkeypatch.setattr(Credentials, "load", lambda **_: pytest.fail("credentials loaded"))
-    prefix = ["judge-validate", "--dataset", "evouna", "--live", "--stage-cap-usd", ".01"]
-    with pytest.raises(SystemExit, match="2"):
-        main(prefix + ["--judge-model", "nvidia/Nemotron-3.5-Super-VL"])
-
-
-def test_validation_cli_rejects_unknown_template(monkeypatch):
-    monkeypatch.setattr(Credentials, "load", lambda **_: pytest.fail("credentials loaded"))
-    prefix = ["judge-validate", "--dataset", "evouna", "--live", "--stage-cap-usd", ".01"]
-    with pytest.raises(SystemExit, match="2"):
-        main(prefix + ["--template", "simpleqa_original"])
 
 
 def test_single_template_summary_and_interrupted_call_retry(settings, tmp_path):

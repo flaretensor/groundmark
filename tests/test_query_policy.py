@@ -1,23 +1,17 @@
-from conftest import ScriptedLLM, ScriptedSearch, decision, snippet
+from conftest import ScriptedLLM, ScriptedSearch, decision, snippet, synthesis
 
 from groundmark.research import ResearchRunner
 
 
-def synthesis(summary="The plant opened in 2024 [S1].", claims=None):
-    return {
-        "summary": summary,
-        "claims": claims
-        if claims is not None
-        else [{"claim_id": "C1", "text": "The plant opened in 2024.", "source_ids": ["S1"]}],
-        "insufficient_evidence": False,
-        "missing_information": [],
-        "conflicts": [],
-    }
+def plant_synthesis(summary="The plant opened in 2024 [S1].", claims=None):
+    if claims is None:
+        claims = [{"claim_id": "C1", "text": "The plant opened in 2024.", "source_ids": ["S1"]}]
+    return synthesis(*claims, summary=summary)
 
 
 def test_question_first_query_skips_the_planning_call(settings):
     settings = settings.model_copy(update={"first_query": "question", "max_searches": 1})
-    llm = ScriptedLLM(ExtractOrFinishAction=[decision("finish")], Synthesis=[synthesis()])
+    llm = ScriptedLLM(ExtractOrFinishAction=[decision("finish")], Synthesis=[plant_synthesis()])
     search = ScriptedSearch([snippet()])
     result = ResearchRunner(
         settings.model_copy(update={"verify_claims": False}), llm=llm, search=search
@@ -35,7 +29,7 @@ def test_synthesized_answer_without_claim_checks(settings):
     settings = settings.model_copy(update={"answer_mode": "synthesized", "verify_claims": False})
     llm = ScriptedLLM(
         Action=[decision(query="plant opening"), decision("finish")],
-        Synthesis=[synthesis()],
+        Synthesis=[plant_synthesis()],
     )
     result = ResearchRunner(settings, llm=llm, search=ScriptedSearch([snippet()])).run("When?")
     assert result.summary == "The plant opened in 2024 [S1]."
@@ -53,7 +47,7 @@ def test_results_cap_and_url_only_results(settings):
     llm = ScriptedLLM(
         Action=[decision(query="plant")],
         ExtractOrFinishAction=[decision("finish")],
-        Synthesis=[synthesis(summary="", claims=[])],
+        Synthesis=[plant_synthesis(summary="", claims=[])],
     )
     result = ResearchRunner(settings, llm=llm, search=ScriptedSearch(results)).run("When?")
     assert [source.url for source in result.sources] == ["https://a.org/", "https://b.org/"]
@@ -77,7 +71,7 @@ def test_oracle_acquires_reference_pages_without_search(settings):
         def embed(self, texts, timeout):
             return EmbeddingResponse([[1.0, 0.0] for _ in texts], TokenUsage(input=5))
 
-    llm = ScriptedLLM(Synthesis=[synthesis()])
+    llm = ScriptedLLM(Synthesis=[plant_synthesis()])
     result = ResearchRunner(settings, llm=llm, search=search, embedder=Embedder()).run(
         "When?", oracle_urls=[*urls, urls[0] + "#History", "not a url"]
     )

@@ -33,6 +33,29 @@ def decision(action="search", query="", source_ids=(), rationale=""):
     }
 
 
+def synthesis(*claims, summary="Answer [S1]", insufficient=False):
+    return {
+        "summary": summary,
+        "claims": list(claims),
+        "insufficient_evidence": insufficient,
+        "missing_information": [],
+        "conflicts": [],
+    }
+
+
+def judgment(claim_id, verdict, evidence_refs, reason):
+    return {
+        "claim_id": claim_id,
+        "verdict": verdict,
+        "evidence_refs": evidence_refs,
+        "reason": reason,
+    }
+
+
+def pair_judgments(*pairs):
+    return {"pairs": list(pairs)}
+
+
 class ScriptedLLM:
     def __init__(self, **responses):
         self.responses = {key: list(value) for key, value in responses.items()}
@@ -101,27 +124,13 @@ def outcome(settings):
     llm = ScriptedLLM(
         Action=[decision(query="plant opening"), decision("finish")],
         Synthesis=[
-            {
-                "summary": "The plant opened in 2024 [S1].",
-                "claims": [
-                    {"claim_id": "C1", "text": "The plant opened in 2024.", "source_ids": ["S1"]}
-                ],
-                "insufficient_evidence": False,
-                "missing_information": [],
-                "conflicts": [],
-            }
+            synthesis(
+                {"claim_id": "C1", "text": "The plant opened in 2024.", "source_ids": ["S1"]},
+                summary="The plant opened in 2024 [S1].",
+            )
         ],
         PairJudgments=[
-            {
-                "pairs": [
-                    {
-                        "claim_id": "C1",
-                        "verdict": "supports",
-                        "evidence_refs": ["U1"],
-                        "reason": "The source gives the year.",
-                    }
-                ]
-            }
+            pair_judgments(judgment("C1", "supports", ["U1"], "The source gives the year."))
         ],
     )
     return ResearchRunner(settings, llm=llm, search=ScriptedSearch([snippet()])).run("When?")

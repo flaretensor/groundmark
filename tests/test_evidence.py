@@ -2,7 +2,15 @@ import json
 from functools import partial
 
 import pytest
-from conftest import ScriptedLLM, ScriptedSearch, decision, snippet
+from conftest import (
+    ScriptedLLM,
+    ScriptedSearch,
+    decision,
+    judgment,
+    pair_judgments,
+    snippet,
+    synthesis,
+)
 
 from groundmark.evidence import PAGE_CHAR_LIMIT, extract_evidence
 from groundmark.models import TokenUsage
@@ -18,28 +26,12 @@ def test_model_selects_extraction_before_writing_and_checking(settings):
         Action=[decision(query="plant")],
         ExtractOrFinishAction=[decision("extract", source_ids=["S999", "S1"])],
         Synthesis=[
-            {
-                "summary": "The plant opened in 2024 [S1].",
-                "claims": [
-                    {"claim_id": "C1", "text": "The plant opened in 2024.", "source_ids": ["S1"]}
-                ],
-                "insufficient_evidence": False,
-                "missing_information": [],
-                "conflicts": [],
-            }
+            synthesis(
+                {"claim_id": "C1", "text": "The plant opened in 2024.", "source_ids": ["S1"]},
+                summary="The plant opened in 2024 [S1].",
+            )
         ],
-        PairJudgments=[
-            {
-                "pairs": [
-                    {
-                        "claim_id": "C1",
-                        "verdict": "supports",
-                        "reason": "Gives the date.",
-                        "evidence_refs": ["U3"],
-                    }
-                ]
-            },
-        ],
+        PairJudgments=[pair_judgments(judgment("C1", "supports", ["U3"], "Gives the date."))],
     )
     search = ScriptedSearch(
         [snippet(content="A plant was planned.")],
@@ -100,27 +92,13 @@ def test_fetch_batches_citations_and_keeps_failures_distinct(settings, oversized
     llm = ScriptedLLM(
         Action=[decision(query="plant"), decision("finish")],
         Synthesis=[
-            {
-                "summary": "The plant opened in 2024.",
-                "claims": [
-                    {"claim_id": "C1", "text": "Opened in 2024.", "source_ids": ["S1", "S2"]}
-                ],
-                "insufficient_evidence": False,
-                "missing_information": [],
-                "conflicts": [],
-            }
+            synthesis(
+                {"claim_id": "C1", "text": "Opened in 2024.", "source_ids": ["S1", "S2"]},
+                summary="The plant opened in 2024.",
+            )
         ],
         PairJudgments=[
-            {
-                "pairs": [
-                    {
-                        "claim_id": "C1",
-                        "verdict": "not_enough_info",
-                        "evidence_refs": [],
-                        "reason": "Page gives no date.",
-                    }
-                ]
-            }
+            pair_judgments(judgment("C1", "not_enough_info", [], "Page gives no date."))
         ],
     )
     pages = [{"url": urls[0], "raw_content": "This version lacks a date."}]

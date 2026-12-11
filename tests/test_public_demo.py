@@ -2,7 +2,15 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
-from conftest import ScriptedLLM, ScriptedSearch, decision, snippet
+from conftest import (
+    ScriptedLLM,
+    ScriptedSearch,
+    decision,
+    judgment,
+    pair_judgments,
+    snippet,
+    synthesis,
+)
 
 from groundmark.models import TokenUsage
 from groundmark.providers import Completion
@@ -25,26 +33,12 @@ def test_public_run_keeps_visitor_content_out_of_storage_and_spans(settings):
             decision("finish"),
         ],
         Synthesis=[
-            {
-                "summary": statement + " [S1]",
-                "claims": [{"claim_id": "C1", "text": statement, "source_ids": ["S1"]}],
-                "insufficient_evidence": False,
-                "missing_information": [],
-                "conflicts": [],
-            }
+            synthesis(
+                {"claim_id": "C1", "text": statement, "source_ids": ["S1"]},
+                summary=statement + " [S1]",
+            )
         ],
-        PairJudgments=[
-            {
-                "pairs": [
-                    {
-                        "claim_id": "C1",
-                        "verdict": "supports",
-                        "evidence_refs": ["U1"],
-                        "reason": statement,
-                    }
-                ],
-            }
-        ],
+        PairJudgments=[pair_judgments(judgment("C1", "supports", ["U1"], statement))],
     )
     search = ScriptedSearch([snippet(content=statement, url=url)])
     runner = ResearchRunner(settings, llm=llm, search=search)

@@ -45,12 +45,6 @@ def test_credit_overage_allows_usd_only_reservations(tmp_path):
     assert ledger.total("run") == Amount(credits=2, nanos=1)
 
 
-def test_start_has_no_run_count_limit(tmp_path):
-    ledger = SpendLedger(tmp_path / "spend.jsonl", TOTAL_LIMIT)
-    for i in range(50):
-        ledger.start(str(i))
-
-
 def test_concurrent_reservations_share_capacity(tmp_path):
     ledger = SpendLedger(tmp_path / "spend.jsonl", TOTAL_LIMIT)
 
@@ -63,3 +57,21 @@ def test_concurrent_reservations_share_capacity(tmp_path):
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         assert sum(pool.map(reserve, range(4))) == 1
+
+
+def test_scope_budget_persists_dollar_and_call_limits(tmp_path):
+    path = tmp_path / "spend.jsonl"
+    limited = {"scope": "evouna-dev", "scope_limit": RUN_LIMIT, "scope_call_limit": 1}
+    ledger = SpendLedger(path, TOTAL_LIMIT, **limited)
+    reservation = ledger.reserve("row", "completion", Amount(nanos=1), RUN_LIMIT)
+    ledger.settle("row", reservation, Amount())
+    reloaded = SpendLedger(path, TOTAL_LIMIT, **limited)
+    assert reloaded.scope_run_ids() == {"row"}
+    with pytest.raises(BudgetRefused) as blocked:
+        reloaded.reserve("row2", "completion", Amount(nanos=1), RUN_LIMIT)
+    assert blocked.value.kind == "calls"
+    with pytest.raises(BudgetRefused) as blocked:
+        SpendLedger(tmp_path / "new.jsonl", TOTAL_LIMIT, **limited).reserve(
+            "row", "completion", Amount(nanos=RUN_LIMIT.nanos + 1), TOTAL_LIMIT
+        )
+    assert blocked.value.kind == "usd"

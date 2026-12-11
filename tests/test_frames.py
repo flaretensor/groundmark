@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from conftest import ScriptedLLM, ScriptedSearch, decision, snippet
+from conftest import ScriptedLLM, ScriptedSearch, decision, snippet, synthesis
 
 from groundmark.budget import SpendLedger, usd_amount
 from groundmark.config import Credentials
@@ -20,6 +20,7 @@ from groundmark.eval.frames import (
 )
 from groundmark.eval.frames_report import mcnemar_p, paired, required_n, summarize
 from groundmark.eval.judge import AnswerJudge, judge_stage
+from groundmark.eval.runner import Question, flags_for
 from groundmark.eval.splits import FRAMES_DEV, FRAMES_TEST_POOL, frames_split
 from groundmark.models import TokenUsage
 from groundmark.pricing import LEGACY_JUDGE_MODEL
@@ -36,19 +37,24 @@ QUESTION = FramesQuestion(
 )
 
 
-def synthesis(summary):
-    return {
-        "summary": summary,
-        "claims": [{"claim_id": "C1", "text": "The plant opened in 2024.", "source_ids": ["S1"]}],
-        "insufficient_evidence": False,
-        "missing_information": [],
-        "conflicts": [],
-    }
+def plant_synthesis(summary):
+    claim = {"claim_id": "C1", "text": "The plant opened in 2024.", "source_ids": ["S1"]}
+    return synthesis(claim, summary=summary)
 
 
 class Embedder:
     def embed(self, texts, timeout):
         return EmbeddingResponse([[1.0, 0.0] for _ in texts], TokenUsage(input=5))
+
+
+def test_flags_require_the_question_and_gold_for_that_source():
+    question = Question("frames", "1", "What year?", "2024")
+    source = {"source_id": "S1", "url": PLANT, "content": "What year? No date is given."}
+    assert flags_for([source], question, [], ("google/frames",)) == []
+    receipt = {"response": {"results": [{"url": PLANT, "raw_content": "Year 2024"}]}}
+    assert flags_for([source], question, [receipt], ("google/frames",)) == [
+        {"source_id": "S1", "flags": ["question_and_gold"]}
+    ]
 
 
 def test_wiki_key_normalizes_article_urls():
@@ -129,7 +135,9 @@ def _runner(settings, ledger, arm, search):
         "A3": {"Action": [decision(query="plant opening"), decision("finish")]},
         "A4": {},
     }[arm]
-    llm = ScriptedLLM(**responses, Synthesis=[synthesis(f"The plant opened in 2024 [S1]. {arm}")])
+    llm = ScriptedLLM(
+        **responses, Synthesis=[plant_synthesis(f"The plant opened in 2024 [S1]. {arm}")]
+    )
     return ResearchRunner(
         arm_settings(settings, arm),
         llm=llm,

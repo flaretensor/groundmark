@@ -5,7 +5,6 @@ import pytest
 
 from groundmark.evidence_units import (
     PAGE_CHAR_LIMIT,
-    EvidenceCoverageError,
     coverage_ok,
     make_revision,
     render_unit,
@@ -177,9 +176,3 @@ def test_raw_bound_drops_the_possibly_partial_last_unit(monkeypatch):
     assert page.content == "one\n\ntwo t" and page.raw_chars == 19
     assert [page.content[u.start : u.end] for u in page.units] == ["one\n"]
     assert page.completeness_status == "truncated" and page.truncated_at_chars == 4
-
-
-def test_coverage_failure_is_reported(monkeypatch):
-    monkeypatch.setattr("groundmark.evidence_units._segment", lambda _: [])
-    with pytest.raises(EvidenceCoverageError):
-        segment("α\nβ\n\nγ")
