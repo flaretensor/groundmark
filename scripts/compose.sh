@@ -29,7 +29,8 @@ case "${1:-}" in
             printf '%s\n' 'Docker daemon unavailable' >&2
             exit 1
         fi
-        mkdir -p -m 700 .artifacts .cache/compose-runtime "$HF_HOME"
+        mkdir -p -m 700 .artifacts .cache/compose-runtime
+        mkdir -p -- "${HF_HOME:-$HOME/.cache/huggingface}"
         ss -ltn >/dev/null
         if [[ ! -f $ports ]] || [[ -z $(docker compose --project-name groundmark ps -q --status running) ]]; then
             declare -A selected=()

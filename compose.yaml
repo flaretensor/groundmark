@@ -23,7 +23,7 @@ services:
     volumes:
       - ./.artifacts:/app/.artifacts
       - ./.cache/compose-runtime:/app/.cache
-      - ./.cache/huggingface:/home/groundmark/.cache/huggingface
+      - "${HF_HOME:-${HOME}/.cache/huggingface}:/home/groundmark/.cache/huggingface"
     depends_on:
       postgres:
         condition: service_healthy

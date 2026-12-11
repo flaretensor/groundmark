@@ -3,7 +3,6 @@ from __future__ import annotations
 import os
 from functools import lru_cache
 from math import fsum, sqrt
-from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
 from groundmark.budget import BudgetRefused
@@ -43,7 +42,6 @@ def cosine(left: list[float], right: list[float]) -> float:
 
 @lru_cache(maxsize=1)
 def load_cross_encoder():
-    os.environ.setdefault("HF_HOME", str(Path(".cache/huggingface").resolve()))
     os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
     from sentence_transformers import CrossEncoder
 

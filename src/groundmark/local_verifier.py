@@ -19,14 +19,13 @@ _MODEL_LOCK = Lock()
 
 
 @lru_cache(maxsize=1)
-def _load(model: str, cache: Path) -> NLIModel:
+def _load(model: str) -> NLIModel:
     import torch
     from huggingface_hub import snapshot_download
 
     path = snapshot_download(
         model,
         revision=NLI_MODELS[model],
-        cache_dir=str(cache),
         token=False,
         allow_patterns=[
             "model.safetensors",
@@ -100,11 +99,7 @@ class LocalNLIVerifier:
         pairs = []
         try:
             with _MODEL_LOCK:
-                scorer = self.scorer or _load(
-                    self.calls.settings.resolved_checker_model,
-                    Path(os.environ.get("HF_HOME", self.calls.settings.cache_dir / "huggingface"))
-                    / "hub",
-                )
+                scorer = self.scorer or _load(self.calls.settings.resolved_checker_model)
                 probabilities, _ = scorer.score([text] * len(claims), [c.text for c in claims])
                 for claim, row in zip(claims, probabilities, strict=True):
                     label = max(range(len(NLI_LABELS)), key=row.__getitem__)
