@@ -9,6 +9,16 @@ def plant_synthesis(summary="The plant opened in 2024 [S1].", claims=None):
     return synthesis(*claims, summary=summary)
 
 
+def test_search_replay_uses_the_requested_result_limit(settings):
+    search = ScriptedSearch([], [])
+    for limit, hits in ((1, 0), (2, 0), (2, 1)):
+        configured = settings.model_copy(update={"max_results": limit, "use_cache": True})
+        llm = ScriptedLLM(Action=[decision(query="opening year"), decision("finish")])
+        result = ResearchRunner(configured, llm=llm, search=search).run("When did it open?")
+        assert result.trace.rounds[0].cache_hits == hits
+    assert search.requests == ["opening year", "opening year"]
+
+
 def test_question_first_query_skips_the_planning_call(settings):
     settings = settings.model_copy(update={"first_query": "question", "max_searches": 1})
     llm = ScriptedLLM(ExtractOrFinishAction=[decision("finish")], Synthesis=[plant_synthesis()])

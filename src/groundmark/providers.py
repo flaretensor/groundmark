@@ -254,6 +254,20 @@ class NebiusClient:
         self.client.close()
 
 
+def tavily_search_options(max_results: int, exclude_domains: tuple[str, ...]) -> dict:
+    options = {
+        "search_depth": "basic",
+        "max_results": max_results,
+        "chunks_per_source": 3,
+        "include_usage": True,
+        "include_published_date": True,
+        "auto_parameters": False,
+    }
+    if exclude_domains:
+        options["exclude_domains"] = list(exclude_domains)
+    return options
+
+
 class TavilySearchClient:
     def __init__(self, api_key: str):
         if os.environ.get("GROUNDMARK_DISABLE_TAVILY") == "1":
@@ -298,18 +312,11 @@ class TavilySearchClient:
         exclude_domains: tuple[str, ...] = (),
         max_results: int = 10,
     ) -> SearchResponse:
-        filters = {"exclude_domains": list(exclude_domains)} if exclude_domains else {}
         try:
             data = self.client.search(
                 query,
-                search_depth="basic",
-                max_results=max_results,
-                chunks_per_source=3,
-                include_usage=True,
-                include_published_date=True,
-                auto_parameters=False,
                 timeout=timeout,
-                **filters,
+                **tavily_search_options(max_results, exclude_domains),
             )
         except (TavilyTimeout, requests.Timeout):
             raise ProviderFailure("tavily", "timeout") from None

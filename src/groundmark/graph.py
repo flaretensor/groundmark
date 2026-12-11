@@ -32,7 +32,12 @@ from groundmark.models import (
     Synthesis,
 )
 from groundmark.page_fetcher import PageFetcher
-from groundmark.providers import ProviderFailure, SearchResponse, SearchResult
+from groundmark.providers import (
+    ProviderFailure,
+    SearchResponse,
+    SearchResult,
+    tavily_search_options,
+)
 from groundmark.runtime import Calls
 from groundmark.sources import (
     canonical_url,
@@ -375,7 +380,10 @@ def search(state: State, context: GraphContext, query: str) -> State:
     stopped = ""
     notes = list(state.get("notes", []))
     settings = context.calls.settings
-    cache_key = json.dumps([query, settings.exclude_domains]) if settings.exclude_domains else query
+    cache_key = json.dumps(
+        {"query": query, **tavily_search_options(settings.max_results, settings.exclude_domains)},
+        sort_keys=True,
+    )
     path = settings.cache_dir / "tavily" / f"{text_digest(cache_key)}.json"
     try:
         response, timestamp, hit = _replay(path, context, query)
