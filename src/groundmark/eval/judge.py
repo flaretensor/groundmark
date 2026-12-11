@@ -9,7 +9,7 @@ from groundmark.budget import BudgetRefused, SpendLedger, usd_amount
 from groundmark.config import Credentials, Settings
 from groundmark.eval.frames import current_commit, validate_stored_grades
 from groundmark.eval.graders import ORIGINAL, Grader, dataset_graders
-from groundmark.eval.runner import ROOT, result_paths, stage_ledger, stage_lock
+from groundmark.eval.runner import result_paths, stage_lock
 from groundmark.models import StrictOutput
 from groundmark.providers import LLMClient, NebiusClient, ProviderFailure
 from groundmark.runtime import Calls
@@ -215,8 +215,3 @@ def judge_stage(
             if stopped:
                 break
     return completed
-
-
-def grade_live(stage: str, settings: Settings, root: Path = ROOT) -> int:
-    with live_judge(settings, stage_ledger(root, stage)) as judge:
-        return judge_stage(root / stage, judge)

@@ -3,7 +3,7 @@ import json
 import pytest
 from conftest import ScriptedLLM, ScriptedSearch, decision, snippet, synthesis
 
-from groundmark.budget import SpendLedger, usd_amount
+from groundmark.budget import Amount, BudgetRefused, SpendLedger, usd_amount
 from groundmark.config import Credentials
 from groundmark.eval.cli import main
 from groundmark.eval.frames import (
@@ -88,6 +88,33 @@ def test_frames_split_is_seeded_disjoint_and_ordered():
     assert first["reasoning_type_counts"]["dev"]["Tabular reasoning"] == FRAMES_DEV
     with pytest.raises(ValueError, match="Duplicate"):
         frames_split(rows + rows[:1])
+
+
+def test_stage_and_combined_caps_persist(tmp_path):
+    per_run = usd_amount(2000, 15)
+    smoke_cap = usd_amount(30, 0.25)
+    smoke = stage_ledger(tmp_path, "smoke", "receipt", smoke_cap)
+    smoke.reserve("smoke", "extract", usd_amount(29, 0.24), per_run)
+    restarted = stage_ledger(tmp_path, "smoke", "receipt", smoke_cap)
+    with pytest.raises(BudgetRefused) as last:
+        restarted.reserve("smoke-next", "search", Amount(credits=2), per_run)
+    assert last.value.kind == "credits"
+    assert restarted.scope_blocked
+
+    dev = stage_ledger(tmp_path, "dev", "receipt", usd_amount(140, 0.75))
+    dev.reserve("dev", "search", usd_amount(140, 0.75), per_run)
+    test = stage_ledger(tmp_path, "test", "receipt", PROTOCOL_LIMIT)
+    test.reserve("test", "search", usd_amount(1830, 14), per_run)
+    assert test.total() == usd_amount(1999, 14.99)
+    with pytest.raises(BudgetRefused) as last:
+        dev.reserve("dev", "judge", Amount(nanos=1), per_run)
+    assert last.value.kind == "usd"
+
+    combined = stage_ledger(tmp_path, "dev", "other", PROTOCOL_LIMIT)
+    combined.reserve("other", "search", Amount(credits=1), per_run)
+    with pytest.raises(BudgetRefused) as last:
+        combined.reserve("other", "search", Amount(credits=1), per_run)
+    assert last.value.kind == "credits"
 
 
 def test_stage_cap_cannot_exceed_protocol_limit(tmp_path):

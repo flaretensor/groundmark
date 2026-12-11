@@ -1,7 +1,6 @@
 import argparse
 import json
 from decimal import Decimal
-from functools import partial
 from pathlib import Path
 
 from groundmark.eval.datasets import DATASETS
@@ -32,13 +31,6 @@ def main(argv: list[str] | None = None) -> None:
     hosted.add_argument("--live", action="store_true", required=True)
     hosted.add_argument("--local-receipts", nargs="+", required=True, type=Path)
     hosted.add_argument("--mlflow-uri", default="")
-    run = commands.add_parser("run")
-    run.add_argument("--stage", choices=STAGES, required=True)
-    run.add_argument("--live", action="store_true")
-    run.add_argument("--confirm-test", action="store_true")
-    judge = commands.add_parser("judge")
-    judge.add_argument("--stage", choices=STAGES, required=True)
-    judge.add_argument("--confirm-test", action="store_true")
     validate = commands.add_parser("judge-validate")
     validate.add_argument("--dataset", choices=("evouna",), required=True)
     validate.add_argument("--live", action="store_true", required=True)
@@ -74,10 +66,6 @@ def main(argv: list[str] | None = None) -> None:
     frames_report.add_argument("--stage", choices=STAGES, required=True)
     frames_report.add_argument("--evaluation")
     frames_report.add_argument("--mlflow-uri")
-    report = commands.add_parser("report")
-    report.add_argument("--stage", choices=STAGES, required=True)
-    report.add_argument("--mlflow-uri")
-    report.add_argument("--latency-markdown", action="store_true")
     args = parser.parse_args(argv)
 
     if args.command == "fetch":
@@ -126,13 +114,9 @@ def main(argv: list[str] | None = None) -> None:
             _frames(args)
         except (ValueError, OSError) as error:
             parser.exit(1, f"{error}\n")
-    else:
-        if args.command == "run" and not args.live:
-            parser.error("run requires --live")
-        if args.command in ("run", "judge") and args.stage == "test" and not args.confirm_test:
-            parser.error("TEST requires --confirm-test")
+    elif args.command == "judge-validate":
         try:
-            _evaluate(args)
+            _judge_validation(args)
         except (ValueError, OSError) as error:
             parser.exit(1, f"{error}\n")
 
@@ -273,99 +257,23 @@ def _judge_frames(args, directory, evaluation, settings, ledger) -> None:
         raise SystemExit(1)
 
 
-def _evaluate(args) -> None:
-    from groundmark.config import Settings
-    from groundmark.eval.runner import (
-        ARMS,
-        ROOT,
-        live_runner,
-        missing_arm_runs,
-        run_stage,
-        stage_ledger,
-        stage_questions,
+def _judge_validation(args) -> None:
+    from groundmark.budget import usd_amount
+    from groundmark.eval.evouna import run_validation
+
+    if not args.stage_cap_usd.is_finite() or not 0 < args.stage_cap_usd <= Decimal("0.50"):
+        raise ValueError("--stage-cap-usd must be positive and at most 0.50")
+    if args.probe < 0:
+        raise ValueError("--probe must be nonnegative")
+    result = run_validation(
+        usd_amount(0, args.stage_cap_usd),
+        args.mlflow_uri,
+        judge_model=args.judge_model,
+        probe=args.probe,
+        template=args.template,
+        retry_unconfirmed=args.retry_unconfirmed,
     )
-    from groundmark.research import ResearchFailure
-
-    if args.command == "run":
-        questions = stage_questions(args.stage)
-        ledger = stage_ledger(ROOT, args.stage)
-        settings = Settings()
-        if args.stage == "smoke":
-            from groundmark.pricing import JUDGE_MODEL, MODEL
-
-            if (
-                settings.model != MODEL
-                or settings.resolved_checker_model != MODEL
-                or settings.checker != "nebius"
-                or not settings.require_evidence_refs
-                or settings.judge_model != JUDGE_MODEL
-            ):
-                raise ValueError(
-                    "Smoke requires the default hosted models and evidence-reference validation"
-                )
-        try:
-            runner = live_runner(settings, ledger)
-        except ResearchFailure as error:
-            raise ValueError(str(error)) from None
-        if args.stage == "smoke":
-            from groundmark.eval.judge import judge_record, live_judge
-            from groundmark.eval.report import report
-
-            with live_judge(settings, ledger) as judge:
-                completed = run_stage(
-                    args.stage,
-                    questions,
-                    runner,
-                    ledger,
-                    root=ROOT,
-                    grade=partial(judge_record, judge=judge, record_usage=True),
-                )
-            report(args.stage, root=ROOT, mlflow_uri=settings.mlflow_tracking_uri)
-        else:
-            completed = run_stage(
-                args.stage, questions, runner, ledger, root=ROOT, confirm_test=args.confirm_test
-            )
-        missing = missing_arm_runs(ROOT / args.stage, [question.id for question in questions], ARMS)
-        print(
-            json.dumps(
-                {
-                    "stage": args.stage,
-                    "completed": completed,
-                    "eligible": len(questions),
-                    "missing_arm_runs": missing,
-                    "budget_blocked": ledger.scope_blocked,
-                }
-            )
-        )
-        if ledger.scope_blocked or missing:
-            raise SystemExit(1)
-    elif args.command == "judge":
-        from groundmark.eval.judge import grade_live
-
-        print(json.dumps({"graded_arms": grade_live(args.stage, Settings())}))
-    elif args.command == "judge-validate":
-        from groundmark.budget import usd_amount
-        from groundmark.eval.evouna import run_validation
-
-        if not args.stage_cap_usd.is_finite() or not 0 < args.stage_cap_usd <= Decimal("0.50"):
-            raise ValueError("--stage-cap-usd must be positive and at most 0.50")
-        if args.probe < 0:
-            raise ValueError("--probe must be nonnegative")
-        result = run_validation(
-            usd_amount(0, args.stage_cap_usd),
-            args.mlflow_uri,
-            judge_model=args.judge_model,
-            probe=args.probe,
-            template=args.template,
-            retry_unconfirmed=args.retry_unconfirmed,
-        )
-        print(json.dumps(result))
-    elif args.command == "report":
-        from groundmark.eval.report import latency_markdown, report
-
-        uri = args.mlflow_uri if args.mlflow_uri is not None else Settings().mlflow_tracking_uri
-        summary = report(args.stage, mlflow_uri=uri)
-        print(latency_markdown(summary) if args.latency_markdown else json.dumps(summary, indent=2))
+    print(json.dumps(result))
 
 
 if __name__ == "__main__":
