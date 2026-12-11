@@ -18,7 +18,7 @@ from groundmark.config import Credentials, Settings
 from groundmark.eval.datasets import FRAMES
 from groundmark.eval.runner import EXCLUSIONS, Question, flags_for, question_record
 from groundmark.eval.splits import SPLITS
-from groundmark.evidence import RERANKER_MODEL, RERANKER_REVISION
+from groundmark.evidence import RERANKER_MODEL, RERANKER_REVISION, load_cross_encoder
 from groundmark.models import ResearchResult, StrictOutput
 from groundmark.pricing import EMBEDDING_MODEL
 from groundmark.providers import LLMClient, NebiusClient, ProviderFailure
@@ -43,6 +43,7 @@ COMMON = {
     "verify_claims": False,
     "exclude_domains": EXCLUSIONS,
     "use_cache": False,
+    "reranker": "cross-encoder",
 }
 ARM_SETTINGS = {
     "A1": {"first_query": "question", "max_searches": 1},
@@ -437,6 +438,10 @@ def live_arms(settings: Settings, ledger: SpendLedger):
     credentials = Credentials.load()
     if not credentials.nebius.get_secret_value() or not credentials.tavily.get_secret_value():
         raise ResearchFailure("configuration")
+    try:
+        load_cross_encoder()
+    except (ImportError, RuntimeError, OSError, TypeError, ValueError):
+        raise ResearchFailure("The cross-encoder could not be loaded.") from None
     client = NebiusClient(credentials.nebius.get_secret_value())
 
     def research(arm: str) -> ResearchRunner:

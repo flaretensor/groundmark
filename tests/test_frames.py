@@ -11,6 +11,7 @@ from groundmark.eval.frames import (
     ClosedBook,
     FramesQuestion,
     arm_settings,
+    evaluation_identity,
     gold_recall,
     read_evaluation,
     run_frames_stage,
@@ -22,6 +23,7 @@ from groundmark.eval.frames_report import mcnemar_p, paired, required_n, summari
 from groundmark.eval.judge import AnswerJudge, judge_stage
 from groundmark.eval.runner import Question, flags_for
 from groundmark.eval.splits import FRAMES_DEV, FRAMES_TEST_POOL, frames_split
+from groundmark.evidence import RERANKER_MODEL, RERANKER_REVISION
 from groundmark.models import TokenUsage
 from groundmark.pricing import LEGACY_JUDGE_MODEL
 from groundmark.providers import EmbeddingResponse, ExtractionResponse
@@ -224,10 +226,14 @@ def test_arms_run_independently_resume_and_grade(settings, tmp_path):
     assert graded["superseded_grades"][0]["arms"]["A0"]["grade"] == "INCORRECT"
 
 
-def test_evaluations_bind_identity_and_keep_test_plan_frozen(tmp_path):
+def test_evaluations_bind_identity_and_keep_test_plan_frozen(settings, tmp_path):
     directory = tmp_path / "test" / "run"
     directory.parent.mkdir()
-    identity = {"git_commit": "original"}
+    identity = evaluation_identity(settings, "original")
+    for arm in ("A1", "A2", "A3", "A4"):
+        models = identity["arms"][arm]["models"]
+        assert models["reranker"] == RERANKER_MODEL
+        assert models["reranker_revision"] == RERANKER_REVISION
     plan = {"stage": "test", "question_ids": [QUESTION.id], "arms": ["A0"]}
     legacy = directory.parent / "legacy.json"
     legacy.touch()

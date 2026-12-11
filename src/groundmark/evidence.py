@@ -42,7 +42,7 @@ def cosine(left: list[float], right: list[float]) -> float:
 
 
 @lru_cache(maxsize=1)
-def _cross_encoder():
+def load_cross_encoder():
     os.environ.setdefault("HF_HOME", str(Path(".cache/huggingface").resolve()))
     os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
     from sentence_transformers import CrossEncoder
@@ -52,7 +52,7 @@ def _cross_encoder():
 
 class CrossEncoderReranker:
     def score(self, query: str, windows: list[UnitWindow]) -> list[float]:
-        scores = _cross_encoder().predict(
+        scores = load_cross_encoder().predict(
             [(query, window.text) for window in windows],
             batch_size=CROSS_ENCODER_BATCH_SIZE,
             show_progress_bar=False,
