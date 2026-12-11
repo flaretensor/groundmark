@@ -18,20 +18,20 @@ TITLE = "Groundmark"
 FAVICON = Path(str(files("groundmark") / "assets" / "favicon.png"))
 SUBTITLE = (
     "Ask a question about anything on the web. "
-    "Each claim in the answer is checked against its sources."
+    "The answer links to its sources, and the claims listed under it are checked against the source pages."
 )
 HEADER_HELP = (
     "Groundmark searches the live web with Tavily. Nemotron-3.5-Super-VL on Nebius Token "
-    "Factory decides what to search and read, writes the answer and checks it. Answers are in "
-    "English.\n\n"
-    "Each claim in the answer is checked against passages from the fetched pages. Open a claim "
-    "to see the passages and the checker's judgment."
+    "Factory chooses what to search and which pages to read. The same model writes the answer "
+    "and checks its claims. Answers are in English.\n\n"
+    "Each claim is checked against the pages it cites and any other pages read during the run. "
+    "Open a claim to see each source's verdict and the evidence behind it."
 )
 ANSWER_HELP = {
     "synthesized": (
-        "Written by the model from the sources it read, filling gaps with its own knowledge. "
-        "Each number opens its source; a fact without a number comes from the model. "
-        "Claims below show what the fetched pages support."
+        "Written by the model from the sources it was shown, using its own knowledge where they "
+        "fall short. A number links a statement to its source; a statement without a number may "
+        "come from that knowledge instead. The claims below are checked separately."
     ),
     "supported_only": "Built only from claims that passed the check. Each number opens its source.",
 }
@@ -39,7 +39,7 @@ CONFLICTS_HELP = {
     "synthesized": "Points where sources disagree.",
     "supported_only": "Points where sources disagree. They are shown here and kept out of the answer.",
 }
-CONTRADICTED = "A source contradicts part of this answer. Open Claims for the evidence."
+CONTRADICTED = "A source refutes at least one claim below. Open the claim to see the evidence."
 PLACEHOLDER = "Ask a question about anything on the web"
 EMPTY = "Enter a question first."
 LENGTH = f"Questions are limited to {MAX_QUESTION_CHARS:,} characters."
@@ -52,7 +52,7 @@ INSUFFICIENT = "The retrieved sources don't fully answer this question."
 NO_SOURCES = "Search returned no usable sources for this question."
 BUDGET = "Stopped early because the run budget was reached."
 TRUNCATED = "The model ran out of output tokens before finishing."
-PROVIDER = "A provider request failed. The Search details tab has more."
+PROVIDER = "A search or model call failed. See the Search details tab."
 GAPS = "Not settled by the sources:"
 
 PROGRESS = {
@@ -61,20 +61,20 @@ PROGRESS = {
     "assess": "Deciding what to do next…",
     "extract": "Reading full pages…",
     "synthesize": "Writing the answer…",
-    "verify": "Checking each claim against the sources…",
+    "verify": "Checking each claim against the pages…",
     "finalize": "Finishing up…",
 }
 FOLLOW_UP = "Running a follow-up search…"
 STATUS = {
     "supported": ("green", "Supported"),
-    "conflicting": ("orange", "Conflicting Evidence/Cherrypicking"),
+    "conflicting": ("orange", "Conflicting evidence"),
     "refuted": ("red", "Refuted"),
-    "not_enough_evidence": ("gray", "Not Enough Evidence"),
+    "not_enough_evidence": ("gray", "Not enough evidence"),
 }
 VERDICT = {
     "supports": "Supports the claim",
-    "refutes": "Contradicts the claim",
-    "not_enough_info": "Doesn't support the claim",
+    "refutes": "Refutes the claim",
+    "not_enough_info": "Not enough information",
 }
 UNCHECKED = {
     "evidence_unavailable": "No page text was available for this source.",
@@ -83,10 +83,6 @@ UNCHECKED = {
     "parse_error": "The checker's response couldn't be read.",
     "multiple_verdicts": "The checker returned more than one verdict.",
 }
-SCOPE = {
-    "snippet": "Checked against the search snippet",
-    "page": "Checked against passages from the fetched page",
-}
 STOPS = {
     "completed": "the agent chose to finish",
     "max_searches": "it reached the search limit",
@@ -94,7 +90,7 @@ STOPS = {
     "max_extract_calls": "it reached the page-reading limit",
     "no_sources": "search returned no usable sources",
     "budget": "the run budget was reached",
-    "provider_error": "a provider request failed",
+    "provider_error": "a search or model call failed",
 }
 ACTIONS = {"search": "Search", "extract": "Read pages", "finish": "Finish"}
 NOT_RUN = {
@@ -298,13 +294,13 @@ def _render_claim(
                 st.divider()
             chip = _chip(pair.source_id, sources, numbers)
             if pair.execution_status == "invalid_reference":
-                said = {"supports": "supports", "refutes": "contradicts"}.get(pair.raw_verdict)
+                said = {"supports": "supports", "refutes": "refutes"}.get(pair.raw_verdict)
                 st.markdown(f"{chip} **Verdict not counted**")
                 st.markdown(_escape(_plain(pair.reason, numbers)))
                 problem = (
-                    "named no passages"
+                    "named no evidence"
                     if pair.reference_integrity == "missing"
-                    else "pointed to passages it wasn't shown"
+                    else "pointed to evidence it wasn't shown"
                 )
                 st.caption(
                     (
@@ -326,20 +322,18 @@ def _render_claim(
             if pair.evidence_quote:
                 st.markdown(f"> {_escape(pair.evidence_quote)}")
             st.markdown(_escape(_plain(pair.reason, numbers)))
-            notes = [SCOPE[pair.evidence_scope]]
             if not pair.cited:
-                notes.append("found by cross-checking")
-            st.caption(" · ".join(notes))
+                st.caption("Not cited for this claim. Checked because its page was read.")
 
 
-def _render_source(key: str, number: int, source: Source, status: str) -> None:
+def _render_source(key: str, number: int, source: Source, status: str, page_read: bool) -> None:
     title = f":primary-background[**{number}**] {_escape(source.title)}"
     if domain := _domain(source.url):
         title += f" · {_escape(domain)}"
     with st.expander(title, key=key):
         details = [status, f"retrieved {_date(source.retrieved_at)}"]
-        if source.evidence_scope == "page":
-            details.append("full page fetched")
+        if page_read:
+            details.append("page read")
         st.caption(" · ".join(_escape(item) for item in details))
         text = source.content if len(source.content) <= 650 else source.content[:650] + "…"
         st.text(text)
@@ -376,7 +370,9 @@ def _render_result(result: ResearchResult) -> None:
         st.subheader(
             "Claims",
             anchor=False,
-            help=("Open a claim to see its evidence passages, verification result and reason."),
+            help=(
+                "Short facts the model took from its sources, each checked against the source pages."
+            ),
         )
         for index, row in enumerate(result.claims):
             _render_claim(f"claim_{trace.run_id}_{index}", row, sources, numbers)
@@ -386,7 +382,7 @@ def _render_result(result: ResearchResult) -> None:
         with st.container(key="conflicts"):
             for conflict in result.conflicts:
                 st.caption(
-                    "Found by checking claims against sources"
+                    "Found by checking claims against the pages"
                     if conflict.origin == "verification"
                     else "Noted by the model while writing the answer, not checked"
                 )
@@ -401,26 +397,30 @@ def _render_result(result: ResearchResult) -> None:
                 st.markdown(f"{text} {refs}".strip())
 
     if result.sources:
-        read_ids = set(trace.synthesis_source_ids)
+        shown_ids = set(trace.synthesis_source_ids)
+        read_ids = set(trace.extracted_source_ids)
         st.subheader(
             "Sources",
             anchor=False,
             help=(
-                "Every search result kept for this run. Claims were written and checked only "
-                "against the sources read for the answer."
+                "Every search result kept for this run. Only sources shown to the model could "
+                "inform the answer, and claims were checked only against pages that were read."
             ),
         )
-        read_status = "Read for the answer"
-        unread_status = "Retrieved, not read for the answer"
-        read_count = sum(source.source_id in read_ids for source in result.sources)
-        st.caption(
-            f"{read_count} read for the answer · {len(result.sources) - read_count} retrieved only"
-        )
+        shown_status = "Shown to the model"
+        other_status = "Retrieved, not shown to the model"
+        shown = sum(source.source_id in shown_ids for source in result.sources)
+        other = len(result.sources) - shown
+        st.caption(f"{shown} shown to the model · {other} retrieved only")
         ordered = sorted(result.sources, key=lambda source: numbers[source.source_id])
         for index, source in enumerate(ordered):
-            status = read_status if source.source_id in read_ids else unread_status
+            status = shown_status if source.source_id in shown_ids else other_status
             _render_source(
-                f"source_{trace.run_id}_{index}", numbers[source.source_id], source, status
+                f"source_{trace.run_id}_{index}",
+                numbers[source.source_id],
+                source,
+                status,
+                source.source_id in read_ids,
             )
 
 
@@ -430,13 +430,19 @@ def _render_trace(result: ResearchResult | None) -> None:
         return
     trace = result.trace
     numbers = _numbers(result)
-    pages = sum(
-        len(step.result_source_ids)
+    read_ids = set(trace.extracted_source_ids)
+    agent_reads = {
+        source_id
         for step in trace.trajectory
-        if step.action == "extract" and step.status in {"executed", "partial"}
-    )
+        if step.action == "extract"
+        for source_id in step.result_source_ids
+    }
+    check_reads = len(read_ids - agent_reads)
+    pages = f"{_plural(len(read_ids), 'page')} read"
+    if check_reads:
+        pages += f", {check_reads} to check claims"
     st.write(
-        f"{_plural(len(trace.rounds), 'search')} · {_plural(pages, 'page')} read · "
+        f"{_plural(len(trace.rounds), 'search')} · {pages} · "
         f"stopped because {STOPS.get(trace.stop_reason, trace.stop_reason)}"
     )
 
@@ -448,7 +454,7 @@ def _render_trace(result: ResearchResult | None) -> None:
     for number, step in enumerate(trace.trajectory, 1):
         parts = [f"**{number}. {ACTIONS.get(step.action, step.action)}**"]
         if step.action == "search" and step.query:
-            parts.append(f"“{_escape(step.query)}”")
+            parts.append(f'"{_escape(step.query)}"')
         refs = [str(numbers[ref]) for ref in step.source_ids if ref in numbers]
         if step.action == "extract" and refs:
             parts.append(("sources " if len(refs) > 1 else "source ") + ", ".join(refs))
@@ -484,7 +490,7 @@ def _render_trace(result: ResearchResult | None) -> None:
             {"Item": "Tavily credits", "Value": str(trace.tavily_credits)},
             {"Item": "Input tokens", "Value": f"{tokens.input:,}"},
             {"Item": "Cached input tokens", "Value": f"{tokens.cached_input:,}"},
-            {"Item": "Output tokens (incl. reasoning)", "Value": f"{tokens.output:,}"},
+            {"Item": "Output tokens, including reasoning", "Value": f"{tokens.output:,}"},
             {"Item": "Reasoning tokens", "Value": f"{tokens.reasoning:,}"},
             {"Item": "Estimated model cost", "Value": f"${trace.estimated_usd:.4f}"},
         ],

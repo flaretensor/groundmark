@@ -69,11 +69,11 @@ def test_screen_renders_claims_sources_and_trace(monkeypatch, outcome):
     assert labels[2] == ":primary-background[**2**] Unread source · example.org"
     assert "Full trace (JSON)" not in labels
     captions = [row.value for row in app.caption]
-    assert "1 read for the answer · 1 retrieved only" in captions
-    assert "Read for the answer · retrieved " in " ".join(captions)
-    assert any(row.startswith("Retrieved, not read for the answer") for row in captions)
+    assert "1 shown to the model · 1 retrieved only" in captions
+    assert "Shown to the model · retrieved " in " ".join(captions)
+    assert any(row.startswith("Retrieved, not shown to the model") for row in captions)
     assert "Noted by the model while writing the answer, not checked" in captions
-    assert "Found by checking claims against sources" in captions
+    assert "Found by checking claims against the pages" in captions
     assert any(row.value.startswith("Tokyo has 14 million residents. [1](") for row in app.markdown)
     assert any(
         row.value.startswith("**Opening date** · Source 1 and source 2 give different dates. [1](")
@@ -85,11 +85,12 @@ def test_screen_renders_claims_sources_and_trace(monkeypatch, outcome):
     assert any(row.value == "> The plant opened in 2024." for row in app.markdown)
     assert not app.json
     assert any(
-        row.value == "1 search · 0 pages read · stopped because the agent chose to finish"
+        row.value
+        == "1 search · 1 page read, 1 to check claims · stopped because the agent chose to finish"
         for row in app.markdown
     )
     steps = [row.value for row in app.markdown if row.value.startswith("**")]
-    assert "**1. Search** · “plant opening” · 1 new source" in steps
+    assert '**1. Search** · "plant opening" · 1 new source' in steps
     assert "**2. Finish**" in steps
     timing = app.dataframe[0].value
     assert list(timing["Stage"])[:2] == ["Decide next step", "Search and read"]
@@ -211,13 +212,13 @@ def test_uncounted_verdicts_and_only_retrieval_date_are_shown(outcome):
     assert any(row.endswith("**Not checked**") for row in labels)
     captions = [row.value for row in app.caption]
     assert any(
-        "said this source supports the claim but pointed to passages" in row for row in captions
+        "said this source supports the claim but pointed to evidence" in row for row in captions
     )
     assert (
         "No page text was available for this source. Detail\\: Extract reported a failed result"
         in captions
     )
-    assert "Read for the answer · retrieved Nov 20, 2026, 20\\:48 UTC" in captions
+    assert "Shown to the model · retrieved Nov 20, 2026, 20\\:48 UTC · page read" in captions
     assert not any("published" in row for row in captions)
     assert outcome.sources[0].published_date == "Thu, 25 Jun 2026 00:00:00 GMT"
 
@@ -282,7 +283,7 @@ def test_steps_count_pages_read_and_explain_actions_that_did_not_run(outcome):
     )
     steps = [row.value for row in app.markdown if row.value.startswith("**")]
     assert "**2. Read pages** · source 1 · 1 page" in steps
-    assert "**3. Search** · “plant opening”" in steps
+    assert '**3. Search** · "plant opening"' in steps
     captions = [row.value for row in app.caption]
     assert "Not run: the query repeated an earlier search." in captions
     assert "Read source 1 for the opening date." in captions
