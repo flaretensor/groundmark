@@ -128,7 +128,8 @@ class TavilyPageFetcher:
                     except EvidenceCoverageError as error:
                         outcomes[url] = FetchFailure(url=url, reason=str(error))
                         continue
-                    self._remember(revision)
+                    if not self.calls.settings.public_demo:
+                        self._remember(revision)
                     outcomes[url] = revision
                 for item in response.failures:
                     if isinstance(item, dict):

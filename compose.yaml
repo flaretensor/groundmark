@@ -16,6 +16,7 @@ services:
         required: false
     environment:
       GROUNDMARK_CONTAINER: "1"
+      GROUNDMARK_PUBLIC_DEMO: ${GROUNDMARK_PUBLIC_DEMO:-false}
       GROUNDMARK_RERANKER: cross-encoder
       MLFLOW_TRACKING_URI: http://mlflow:5000
       OTEL_EXPORTER_OTLP_ENDPOINT: http://mlflow:5000/v1/traces
@@ -37,6 +38,7 @@ services:
       - "127.0.0.1:${GROUNDMARK_UI_PORT:-8601}:8601"
     environment:
       GROUNDMARK_API_URL: http://api:8100
+      GROUNDMARK_PUBLIC_DEMO: ${GROUNDMARK_PUBLIC_DEMO:-false}
     depends_on:
       api:
         condition: service_healthy

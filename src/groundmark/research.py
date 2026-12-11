@@ -1,9 +1,11 @@
 from collections.abc import Callable
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from typing import Annotated
 from uuid import uuid4
 
 import httpx
+from langgraph.checkpoint.memory import InMemorySaver
 from langsmith import tracing_context
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
@@ -102,11 +104,10 @@ class ResearchRunner:
             else min(settings.max_usd, options.max_cost)
         )
         limit = usd_amount(credits, usd)
-        ledger = self.ledger or SpendLedger(
-            settings.ledger_path,
-            usd_amount(settings.max_total_tavily_credits, settings.max_total_usd),
-        )
         run_id = str(uuid4())
+        today = datetime.now(UTC).date().isoformat()
+        total_limit = usd_amount(settings.max_total_tavily_credits, settings.max_total_usd)
+        ledger = self.ledger or SpendLedger(settings.ledger_path, total_limit)
         nebius = NebiusClient(credentials.nebius.get_secret_value()) if self.llm is None else None
         tavily = (
             TavilySearchClient(credentials.tavily.get_secret_value())
@@ -137,20 +138,25 @@ class ResearchRunner:
             embedder=self.embedder or nebius,
             progress=progress,
         )
-        use_cache = settings.use_cache if options.use_cache is None else options.use_cache
+        use_cache = not settings.public_demo and (
+            settings.use_cache if options.use_cache is None else options.use_cache
+        )
+        page_fetcher = None if settings.public_demo else self.page_fetcher
         context = GraphContext(
             calls,
             self.verifier_factory(calls),
             min(options.max_searches or settings.max_searches, settings.max_searches),
             use_cache,
-            today=datetime.now(UTC).date().isoformat(),
-            page_fetcher=self.page_fetcher or TavilyPageFetcher(calls, use_cache=use_cache),
+            today=today,
+            page_fetcher=page_fetcher or TavilyPageFetcher(calls, use_cache=use_cache),
             oracle_urls=oracle_urls,
         )
         try:
             result, additional_pairs = self._run_graph(question, context, live, eval_hook)
             if otlp_note:
                 result.trace.notes.append(otlp_note)
+            if settings.public_demo:
+                return result
             try:
                 metadata = provenance(
                     settings,
@@ -186,10 +192,12 @@ class ResearchRunner:
             "configurable": {"thread_id": calls.run_id},
             "recursion_limit": 2 * self.settings.max_steps + 10,
         }
-        with (
-            tracing_context(enabled=False),
-            build_checkpointer(self.settings.checkpoint_url) as saver,
-        ):
+        checkpointer = (
+            nullcontext(InMemorySaver())
+            if self.settings.public_demo
+            else build_checkpointer(self.settings.checkpoint_url)
+        )
+        with tracing_context(enabled=False), checkpointer as saver:
             graph = build_graph(saver, self.extract_node)
             with telemetry.span(
                 "groundmark.research", **{"groundmark.run_id": calls.run_id}

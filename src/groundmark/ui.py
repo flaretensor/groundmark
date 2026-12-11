@@ -1,9 +1,11 @@
 import re
-from datetime import UTC, datetime
+from collections.abc import Callable
+from datetime import UTC, date, datetime
 from email.utils import parsedate_to_datetime
 from html import escape as html_escape
 from importlib.resources import files
 from pathlib import Path
+from threading import Lock
 from urllib.parse import quote, urlsplit
 
 import streamlit as st
@@ -44,6 +46,9 @@ PLACEHOLDER = "Ask a question about anything on the web"
 EMPTY = "Enter a question first."
 LENGTH = f"Questions are limited to {MAX_QUESTION_CHARS:,} characters."
 BUSY = "Another question is being answered. Groundmark runs one at a time, so try again soon."
+DAILY_LIMIT = (
+    "The demo has reached its limit of {limit} questions a day. Try again after midnight UTC."
+)
 CONFIGURATION = (
     "Groundmark isn't configured. Add NEBIUS_API_KEY and TAVILY_API_KEY to .env and restart."
 )
@@ -521,6 +526,38 @@ def _begin() -> None:
         st.session_state.asked_once = True
 
 
+class _VisitorQuestions:
+    def __init__(self, now: Callable[[], datetime] = lambda: datetime.now(UTC)):
+        self._now = now
+        self._lock = Lock()
+        self._day: date | None = None
+        self._count = 0
+
+    def admit(self, limit: int, *, internet: bool) -> tuple[bool, date | None]:
+        if not internet:
+            return True, None
+        with self._lock:
+            day = self._now().date()
+            if day != self._day:
+                self._day = day
+                self._count = 0
+            if self._count >= limit:
+                return False, None
+            self._count += 1
+            return True, day
+
+    def release_rejection(self, day: date | None, failure: str | None) -> None:
+        if day is not None and failure in {"busy", "configuration", "invalid_question"}:
+            with self._lock:
+                if day == self._day:
+                    self._count -= 1
+
+
+@st.cache_resource(show_spinner=False)
+def _visitor_questions() -> _VisitorQuestions:
+    return _VisitorQuestions()
+
+
 def _run(client: ResearchClient, question: str) -> None:
     st.session_state.asked_once = True
     st.session_state.pop("result", None)
@@ -541,6 +578,7 @@ def _run(client: ResearchClient, question: str) -> None:
 
 
 def _render_research(client: ResearchClient | None) -> None:
+    settings = Settings()
     with st.form("ask_form", border=False):
         question_col, submit_col = st.columns([6, 1], vertical_alignment="bottom", gap="small")
         with question_col:
@@ -576,13 +614,31 @@ def _render_research(client: ResearchClient | None) -> None:
         st.session_state.pop("result", None)
         st.session_state.failure = "invalid_question"
     elif submitted:
-        if client is None:
-            api_url = Settings().api_url
-            client = HttpClient(api_url) if api_url else LocalClient()
-        _run(client, question.strip())
+        questions = _visitor_questions() if settings.public_demo else None
+        admitted, day = (
+            questions.admit(
+                settings.demo_daily_questions, internet="CF-Connecting-IP" in st.context.headers
+            )
+            if questions is not None
+            else (True, None)
+        )
+        if not admitted:
+            st.session_state.pop("result", None)
+            st.session_state.failure = "daily_limit"
+        else:
+            if client is None:
+                client = HttpClient(settings.api_url) if settings.api_url else LocalClient()
+            _run(client, question.strip())
+            if questions is not None:
+                questions.release_rejection(day, st.session_state.get("failure"))
 
     if failure := st.session_state.get("failure"):
-        messages = {"invalid_question": LENGTH, "busy": BUSY, "configuration": CONFIGURATION}
+        messages = {
+            "invalid_question": LENGTH,
+            "busy": BUSY,
+            "configuration": CONFIGURATION,
+            "daily_limit": DAILY_LIMIT.format(limit=settings.demo_daily_questions),
+        }
         st.error(messages.get(failure, FAILED))
     if result := st.session_state.get("result"):
         _render_result(result)

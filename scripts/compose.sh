@@ -8,8 +8,21 @@ mkdir -p "$DOCKER_CONFIG"
 compose=(docker compose --project-name groundmark)
 ports=.cache/compose-ports.env
 
+usage() {
+    printf '%s\n' 'Usage: scripts/compose.sh up [--monitoring] [--public] | down | status' >&2
+    exit 2
+}
+
 case "${1:-}" in
     up)
+        shift
+        for option; do
+            case "$option" in
+                --monitoring) compose+=(--profile monitoring) ;;
+                --public) export GROUNDMARK_PUBLIC_DEMO=true ;;
+                *) usage ;;
+            esac
+        done
         python3 scripts/compose_env.py
         if ! docker info --format '{{.DockerRootDir}}' >/dev/null 2>&1; then
             docker compose config -q
@@ -39,9 +52,6 @@ case "${1:-}" in
             } > "$ports"
         fi
         compose+=(--env-file .env.compose --env-file "$ports")
-        if [[ "$#" == 2 && "$2" == "--monitoring" ]]; then
-            compose+=(--profile monitoring)
-        fi
         exec "${compose[@]}" up -d --build --wait --wait-timeout 150
         ;;
     down|status)
@@ -54,7 +64,6 @@ case "${1:-}" in
         exec "${compose[@]}" ps
         ;;
     *)
-        printf '%s\n' 'Usage: scripts/compose.sh up [--monitoring] | down | status' >&2
-        exit 2
+        usage
         ;;
 esac

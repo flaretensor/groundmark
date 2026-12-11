@@ -39,6 +39,8 @@ class Settings(BaseSettings):
     max_usd: Annotated[float, Field(ge=0)] = 0.15
     max_total_tavily_credits: Annotated[int, Field(ge=0)] = 1000
     max_total_usd: Annotated[float, Field(ge=0)] = 5.0
+    public_demo: bool = False
+    demo_daily_questions: Annotated[int, Field(ge=1)] = 20
     thinking_on_timeout: Annotated[float, Field(gt=0)] = 90
     thinking_off_timeout: Annotated[float, Field(gt=0)] = 45
     tavily_timeout: Annotated[float, Field(gt=0, le=120)] = 30
