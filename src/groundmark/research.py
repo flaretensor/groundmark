@@ -106,8 +106,7 @@ class ResearchRunner:
         limit = usd_amount(credits, usd)
         run_id = str(uuid4())
         today = datetime.now(UTC).date().isoformat()
-        total_limit = usd_amount(settings.max_total_tavily_credits, settings.max_total_usd)
-        ledger = self.ledger or SpendLedger(settings.ledger_path, total_limit)
+        ledger = self.ledger or SpendLedger(settings.ledger_path, total_limit=None)
         nebius = NebiusClient(credentials.nebius.get_secret_value()) if self.llm is None else None
         tavily = (
             TavilySearchClient(credentials.tavily.get_secret_value())

@@ -47,7 +47,7 @@ class SpendLedger:
     def __init__(
         self,
         path: Path,
-        total_limit: Amount,
+        total_limit: Amount | None,
         *,
         scope: str | None = None,
         scope_limit: Amount | None = None,
@@ -98,7 +98,8 @@ class SpendLedger:
 
     def _limits(self, rows: list[dict], run_id: str, limit: Amount):
         yield limit, self._used(rows, run_id), False
-        yield self.total_limit, self._used(rows), self.scope is not None
+        if self.total_limit is not None:
+            yield self.total_limit, self._used(rows), self.scope is not None
         if self.scope_limit is not None:
             yield self.scope_limit, self._scoped_usage(rows), True
 
@@ -154,7 +155,9 @@ class SpendLedger:
 
     def start(self, run_id: str) -> None:
         with self._locked() as (rows, file):
-            limits = [(self.total_limit, self._used(rows))]
+            limits = []
+            if self.total_limit is not None:
+                limits.append((self.total_limit, self._used(rows)))
             if self.scope_limit is not None:
                 limits.append((self.scope_limit, self._scoped_usage(rows)))
             for limit, used in limits:

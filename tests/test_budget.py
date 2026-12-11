@@ -31,6 +31,14 @@ def test_total_caps_without_run_count_limit(tmp_path):
         ledger.start("extra")
     assert refused.value.kind == "usd"
 
+    uncapped = SpendLedger(ledger.path, total_limit=None)
+    uncapped.start("extra")
+    uncapped.reserve("extra", "search", RUN_LIMIT, RUN_LIMIT)
+    assert uncapped.total("extra") == RUN_LIMIT
+    with pytest.raises(BudgetRefused) as refused:
+        uncapped.reserve("extra", "search", Amount(credits=1), RUN_LIMIT)
+    assert refused.value.kind == "credits"
+
 
 def test_credit_overage_allows_usd_only_reservations(tmp_path):
     limit = Amount(credits=1, nanos=10)

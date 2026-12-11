@@ -37,8 +37,6 @@ class Settings(BaseSettings):
     max_extract_calls: Annotated[int, Field(ge=0)] = 1
     max_tavily_credits: Annotated[int, Field(ge=0)] = 6
     max_usd: Annotated[float, Field(ge=0)] = 0.15
-    max_total_tavily_credits: Annotated[int, Field(ge=0)] = 1000
-    max_total_usd: Annotated[float, Field(ge=0)] = 5.0
     public_demo: bool = False
     demo_daily_questions: Annotated[int, Field(ge=1)] = 20
     thinking_on_timeout: Annotated[float, Field(gt=0)] = 90
