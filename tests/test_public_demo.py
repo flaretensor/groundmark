@@ -35,7 +35,7 @@ def test_public_run_keeps_visitor_content_out_of_storage_and_spans(settings):
         Synthesis=[
             synthesis(
                 {"claim_id": "C1", "text": statement, "source_ids": ["S1"]},
-                summary=statement + " [S1]",
+                text=statement + " [S1]",
             )
         ],
         PairJudgments=[pair_judgments(judgment("C1", "supports", ["U1"], statement))],

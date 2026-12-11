@@ -12,6 +12,7 @@ from groundmark.models import (
     ExecutionStatus,
     PairVerdict,
     ResearchStatus,
+    SentenceStatus,
 )
 from groundmark.research import Options, ResearchFailure, ResearchRunner
 
@@ -33,6 +34,12 @@ class ToolClaim(TypedDict):
     checks: list[ToolCheck]
 
 
+class ToolSentence(TypedDict):
+    text: str
+    status: SentenceStatus
+    claim_ids: list[str]
+
+
 class ToolSource(TypedDict):
     id: str
     title: str
@@ -51,6 +58,7 @@ class ToolResult(TypedDict):
     insufficient_evidence: bool
     missing_information: list[str]
     claims: list[ToolClaim]
+    sentences: list[ToolSentence]
     conflicts: list[ConflictResult]
     sources: list[ToolSource]
     cost: ToolCost
@@ -65,6 +73,7 @@ def build_server(runner: ResearchRunner | None = None) -> FastMCP:
         question: Annotated[str, Field(min_length=1, max_length=MAX_QUESTION_CHARS)],
         max_searches: Annotated[int | None, Field(ge=1)] = None,
     ) -> ToolResult:
+        "Answer a question from a live web search. The result holds the answer, the status of each sentence, every checked claim with its verdict per source and the evidence, and the run's cost."
         try:
             result = await to_thread.run_sync(
                 runner.run, question, Options(max_searches=max_searches)
@@ -79,6 +88,10 @@ def build_server(runner: ResearchRunner | None = None) -> FastMCP:
             "stop_reason": result.trace.stop_reason,
             "insufficient_evidence": result.insufficient_evidence,
             "missing_information": result.missing_information,
+            "sentences": [
+                {"text": sentence.text, "status": sentence.status, "claim_ids": sentence.claim_ids}
+                for sentence in result.sentences
+            ],
             "claims": [
                 {
                     "id": row.claim.claim_id,

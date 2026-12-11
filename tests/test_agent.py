@@ -23,12 +23,17 @@ from groundmark.models import (
 )
 from groundmark.providers import Completion, EmbeddingResponse, ExtractionResponse, ProviderFailure
 from groundmark.research import Options, ResearchRunner
-from groundmark.verification import VerificationEvidence, aggregate, checked_pair
+from groundmark.verification import VerificationEvidence, aggregate, checked_pair, sentence_status
 
 
 def test_research_pipeline_across_questions(settings, outcome):
     assert outcome.trace.stop_reason == "completed"
     assert outcome.summary == "The plant opened in 2024. [S1]"
+    (sentence,) = outcome.sentences
+    assert sentence.text == "The plant opened in 2024."
+    assert sentence.starts_paragraph
+    assert sentence.claim_ids == ["C1"]
+    assert sentence.status == "supported"
     assert outcome.claims[0].pairs[0].reference_integrity == "valid"
     assert outcome.trace.tokens.reasoning == 8
     assert outcome.trace.tavily_credits == 2
@@ -43,7 +48,7 @@ def test_research_pipeline_across_questions(settings, outcome):
     reason = "The award has not been announced."
     llm = ScriptedLLM(
         Action=[decision(query="first"), decision("finish", rationale=reason)],
-        Synthesis=[synthesis(summary="", insufficient=True) | {"missing_information": [reason]}],
+        Synthesis=[synthesis(text="", insufficient=True) | {"missing_information": [reason]}],
     )
     search = ScriptedSearch([snippet(content=reason + " text" * 1000 + " beyond the guard")])
     result = ResearchRunner(settings, llm=llm, search=search).run("Who won the 2030 award?")
@@ -181,7 +186,7 @@ def test_credit_enforcement_keeps_partial_results(settings):
     result = ResearchRunner(settings, llm=llm, search=search).run("When?", Options(max_credits=1))
     assert result.trace.stop_reason == "budget"
     assert not result.summary
-    assert result.claims[0].status == "not_enough_evidence"
+    assert result.claims[0].status == "not_checked"
     assert result.claims[0].pairs[0].execution_status == "evidence_unavailable"
     assert result.trace.pair_verdict_counts == {}
     assert len(result.sources) == 1
@@ -224,7 +229,7 @@ def test_unissued_ids_and_never_publish_unverified_summary(settings):
         Synthesis=[
             synthesis(
                 {"claim_id": "C6", "text": "Made-up claim [S900].", "source_ids": ["S800"]},
-                summary="Made-up summary [S700].",
+                text="Made-up summary [S700].",
             )
         ],
         PairJudgments=[{"pairs": []}],
@@ -233,15 +238,41 @@ def test_unissued_ids_and_never_publish_unverified_summary(settings):
         "When?", Options(max_searches=1)
     )
     assert result.summary == ""
+    assert result.sentences == []
     assert result.claims[0].claim.claim_id == "C1"
     assert result.claims[0].claim.source_ids == []
     assert result.claims[0].reason == "no valid citation"
-    assert result.trace.stripped_source_ids == ["S900", "S800", "S700"]
+    assert result.trace.stripped_source_ids == ["S700", "S900", "S800"]
     with build_checkpointer(settings.checkpoint_url) as saver:
         checkpoint = build_graph(saver).get_state(
             {"configurable": {"thread_id": result.trace.run_id}}
         )
-    assert "[S700]" not in checkpoint.values["synthesis"]["summary"]
+    assert checkpoint.values["synthesis"]["sentences"][0]["text"] == "Made-up summary."
+
+
+def test_sentence_takes_the_first_present_status(outcome):
+    row = outcome.claims[0]
+    claims = {
+        "supported": row,
+        "incomplete": row.model_copy(
+            update={"verification_status": "incomplete", "status": "not_checked"}
+        ),
+        "not_enough_evidence": row.model_copy(update={"status": "not_enough_evidence"}),
+        "conflicting": row.model_copy(update={"status": "conflicting"}),
+        "refuted": row.model_copy(update={"status": "refuted"}),
+    }
+    ids = []
+    assert sentence_status(ids, claims) == "own_knowledge"
+    for claim_id, expected in (
+        ("supported", "supported"),
+        ("incomplete", "not_checked"),
+        ("missing", "not_checked"),
+        ("not_enough_evidence", "not_enough_evidence"),
+        ("conflicting", "conflicting"),
+        ("refuted", "refuted"),
+    ):
+        ids.append(claim_id)
+        assert sentence_status(ids, claims) == expected
 
 
 def test_reference_validation_schema_and_aggregation(outcome):
@@ -271,7 +302,9 @@ def test_reference_validation_schema_and_aggregation(outcome):
         assert pair.reference_integrity == integrity
         assert pair.execution_status == "invalid_reference"
         assert pair.evidence_refs == refs
-        assert aggregate(claim, [pair]).verification_status == "incomplete"
+        unchecked = aggregate(claim, [pair])
+        assert unchecked.status == "not_checked"
+        assert unchecked.verification_status == "incomplete"
     assert evaluate("supports", ["U2"], False).accepted_verdict == "supports"
     neutral = evaluate("not_enough_info", [])
     assert neutral.execution_status == "ok"
@@ -469,7 +502,7 @@ def test_claim_text_cleanup_dated_prompt_and_partial_support(settings):
                     "source_ids": ["S1"],
                 },
                 {"claim_id": "C2", "text": "The plant cost $2 billion.", "source_ids": ["S1"]},
-                summary="The plant opened in 2024 [S1].",
+                text="The plant opened in 2024 [S1].",
             )
         ],
         PairJudgments=[
@@ -542,8 +575,25 @@ def test_product_default_answers_with_the_cited_synthesis_and_checks_claims(sett
         Action=[decision(query="plant opening"), decision("finish")],
         Synthesis=[
             synthesis(
-                {"claim_id": "C1", "text": "The plant opened in 2024.", "source_ids": ["S1"]},
-                summary="The plant opened in 2024 [S1].",
+                sentences=[
+                    {
+                        "text": "The plant opened in 2024 [S1].",
+                        "starts_paragraph": False,
+                        "claims": [
+                            {
+                                "claim_id": "C9",
+                                "text": "The plant opened in 2024.",
+                                "source_ids": ["S1", "S1"],
+                            },
+                        ],
+                    },
+                    {"text": "[S1]", "starts_paragraph": True, "claims": []},
+                    {
+                        "text": "A plant is an industrial facility.",
+                        "starts_paragraph": False,
+                        "claims": [],
+                    },
+                ]
             )
         ],
         PairJudgments=[pair_judgments(judgment("C1", "refutes", ["U1"], "The page gives 2025."))],
@@ -551,7 +601,9 @@ def test_product_default_answers_with_the_cited_synthesis_and_checks_claims(sett
     search = ScriptedSearch([snippet(content="The plant opened in 2025.")])
     synthesized = settings.model_copy(update={"answer_mode": "synthesized"})
     result = ResearchRunner(synthesized, llm=llm, search=search).run("When?")
-    assert result.summary == "The plant opened in 2024 [S1]."
+    assert result.summary == "The plant opened in 2024. [S1]\n\nA plant is an industrial facility."
+    assert [sentence.status for sentence in result.sentences] == ["refuted", "own_knowledge"]
+    assert [sentence.claim_ids for sentence in result.sentences] == [["C1"], []]
     assert result.claims[0].status == "refuted"
     assert result.trace.answer_mode == "synthesized"
     assert not result.insufficient_evidence

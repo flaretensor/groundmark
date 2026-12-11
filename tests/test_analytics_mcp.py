@@ -71,6 +71,9 @@ def test_mcp_in_memory_tool_listing_and_invocation(outcome):
             assert not result.isError
             content = result.structuredContent
             assert content["summary"] == outcome.summary
+            assert content["sentences"] == [
+                {"text": "The plant opened in 2024.", "status": "supported", "claim_ids": ["C1"]}
+            ]
             check = content["claims"][0]["checks"][0]
             assert check["source_id"] == "S1"
             assert (check["verdict"], check["execution_status"]) == ("supports", "ok")
@@ -93,6 +96,7 @@ def test_eval_grade_records_and_receipts_are_private(settings, outcome):
     path = settings.artifacts_dir / "runs" / outcome.trace.run_id
     (run,) = pq.read_table(path / "run.parquet").to_pylist()
     (claim,) = pq.read_table(path / "claims.parquet").to_pylist()
+    assert run["sentence_statuses"] == ["supported"] and claim["sentence_index"] == 1
     assert run["question"] == "When?"
     assert run["question_id"] is None and run["arm"] is None
     assert len(run["config_sha256"]) == 64

@@ -2,9 +2,22 @@ import re
 
 
 def test_escape_blocks_markdown_structure():
-    from groundmark.ui import _escape
+    from groundmark.models import Sentence
+    from groundmark.ui import _escape, _sentence_html
 
     assert _escape("Title\n===\n- item\n+ more!") == "Title\n\\=\\=\\=\n\\- item\n\\+ more\\!"
+    sentence = Sentence(
+        text='<em title="example">A & B</em>',
+        starts_paragraph=True,
+        claim_ids=[],
+        status="own_knowledge",
+    )
+    assert _sentence_html(sentence, "unused") == (
+        '<span title="From the model&#x27;s own knowledge, not checked">'
+        "&lt;em title=&quot;example&quot;&gt;A &amp; B&lt;/em&gt;</span>"
+    )
+    linked = sentence.model_copy(update={"status": "supported", "claim_ids": ["C1"]})
+    assert 'href="#check-&quot;x"' in _sentence_html(linked, 'check-"x')
 
 
 def test_sources_are_numbered_in_answer_order(outcome):

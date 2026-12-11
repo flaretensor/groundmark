@@ -33,10 +33,13 @@ def decision(action="search", query="", source_ids=(), rationale=""):
     }
 
 
-def synthesis(*claims, summary="Answer [S1]", insufficient=False):
+def synthesis(*claims, text="Answer [S1]", insufficient=False, sentences=None):
+    if sentences is None:
+        sentences = (
+            [{"text": text, "starts_paragraph": True, "claims": list(claims)}] if text else []
+        )
     return {
-        "summary": summary,
-        "claims": list(claims),
+        "sentences": sentences,
         "insufficient_evidence": insufficient,
         "missing_information": [],
         "conflicts": [],
@@ -126,7 +129,7 @@ def outcome(settings):
         Synthesis=[
             synthesis(
                 {"claim_id": "C1", "text": "The plant opened in 2024.", "source_ids": ["S1"]},
-                summary="The plant opened in 2024 [S1].",
+                text="The plant opened in 2024 [S1].",
             )
         ],
         PairJudgments=[

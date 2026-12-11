@@ -3,10 +3,10 @@ from conftest import ScriptedLLM, ScriptedSearch, decision, snippet, synthesis
 from groundmark.research import ResearchRunner
 
 
-def plant_synthesis(summary="The plant opened in 2024 [S1].", claims=None):
+def plant_synthesis(text="The plant opened in 2024 [S1].", claims=None):
     if claims is None:
         claims = [{"claim_id": "C1", "text": "The plant opened in 2024.", "source_ids": ["S1"]}]
-    return synthesis(*claims, summary=summary)
+    return synthesis(*claims, text=text)
 
 
 def test_search_replay_uses_the_requested_result_limit(settings):
@@ -42,8 +42,10 @@ def test_synthesized_answer_without_claim_checks(settings):
         Synthesis=[plant_synthesis()],
     )
     result = ResearchRunner(settings, llm=llm, search=ScriptedSearch([snippet()])).run("When?")
-    assert result.summary == "The plant opened in 2024 [S1]."
-    assert result.claims == [] and not result.insufficient_evidence
+    assert result.summary == "The plant opened in 2024. [S1]"
+    assert result.sentences[0].status == "not_checked"
+    assert result.claims[0].verification_status == "incomplete"
+    assert result.claims[0].pairs == [] and not result.insufficient_evidence
     assert "PairJudgments" not in {request.schema.__name__ for request in llm.requests}
 
 
@@ -57,7 +59,7 @@ def test_results_cap_and_url_only_results(settings):
     llm = ScriptedLLM(
         Action=[decision(query="plant")],
         ExtractOrFinishAction=[decision("finish")],
-        Synthesis=[plant_synthesis(summary="", claims=[])],
+        Synthesis=[plant_synthesis(text="", claims=[])],
     )
     result = ResearchRunner(settings, llm=llm, search=ScriptedSearch(results)).run("When?")
     assert [source.url for source in result.sources] == ["https://a.org/", "https://b.org/"]
@@ -91,4 +93,4 @@ def test_oracle_acquires_reference_pages_without_search(settings):
     assert result.sources[0].title == "Example Plant"
     assert result.trace.extracted_source_ids == ["S1", "S2"]
     assert "The plant opened in 2024." in llm.requests[0].prompt
-    assert result.summary == "The plant opened in 2024 [S1]."
+    assert result.summary == "The plant opened in 2024. [S1]"

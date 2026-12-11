@@ -12,36 +12,52 @@ import streamlit as st
 
 from groundmark.client import HttpClient, LocalClient, ResearchClient, RunError
 from groundmark.config import MAX_QUESTION_CHARS, Settings
-from groundmark.models import ClaimResult, Progress, ResearchResult, Source
+from groundmark.models import ClaimResult, Progress, ResearchResult, Sentence, Source
 from groundmark.research import EXAMPLES
 from groundmark.sources import canonical_url
+from groundmark.verification import sentence_paragraphs, sentence_sources
 
 TITLE = "Groundmark"
 FAVICON = Path(str(files("groundmark") / "assets" / "favicon.png"))
 SUBTITLE = (
-    "Ask a question about anything on the web. "
-    "The answer links to its sources, and the claims listed under it are checked against the source pages."
+    "Groundmark answers questions from a live web search. Sentences taken from sources link "
+    "to them and are checked against the source pages."
 )
 HEADER_HELP = (
     "Groundmark searches the live web with Tavily. Nemotron-3.5-Super-VL on Nebius Token "
-    "Factory chooses what to search and which pages to read. The same model writes the answer "
-    "and checks its claims. Answers are in English.\n\n"
-    "Each claim is checked against the pages it cites and any other pages read during the run. "
-    "Open a claim to see each source's verdict and the evidence behind it."
+    "Factory chooses what to search and which pages to read, then writes the answer sentence "
+    "by sentence and lists the claims each sentence takes from its sources. The same model "
+    "checks every claim against the pages it cites and any other pages read during the run. "
+    "Answers are in English.\n\n"
+    "The underline under a sentence shows the result of its check. Click a sentence to "
+    "jump to its claims, each source's verdict and the evidence."
 )
 ANSWER_HELP = {
     "synthesized": (
         "Written by the model from the sources it was shown, using its own knowledge where they "
-        "fall short. A number links a statement to its source; a statement without a number may "
-        "come from that knowledge instead. The claims below are checked separately."
+        "fall short. Numbers link a sentence to its sources. A sentence without numbers comes "
+        "from the model's own knowledge and isn't checked."
     ),
-    "supported_only": "Built only from claims that passed the check. Each number opens its source.",
+    "supported_only": (
+        "Built only from claims that passed the check. Numbers link each sentence to its sources."
+    ),
 }
 CONFLICTS_HELP = {
     "synthesized": "Points where sources disagree.",
     "supported_only": "Points where sources disagree. They are shown here and kept out of the answer.",
 }
-CONTRADICTED = "A source refutes at least one claim below. Open the claim to see the evidence."
+CLAIMS_HELP = (
+    "Each sentence taken from sources, split into the claims it makes. Every claim is checked "
+    "against the pages it cites and any other pages read during the run."
+)
+CONTRADICTED = (
+    "A source contradicts part of this answer. Click a sentence underlined in red or orange "
+    "to jump to the evidence."
+)
+NO_UNDERLINE = "No underline: not checked"
+NO_CHECKS = "No sentences checked"
+NOT_CHECKED = "Not checked"
+OWN_KNOWLEDGE = "From the model's own knowledge, not checked"
 PLACEHOLDER = "Ask a question about anything on the web"
 EMPTY = "Enter a question first."
 LENGTH = f"Questions are limited to {MAX_QUESTION_CHARS:,} characters."
@@ -75,6 +91,7 @@ STATUS = {
     "conflicting": ("orange", "Conflicting evidence"),
     "refuted": ("red", "Refuted"),
     "not_enough_evidence": ("gray", "Not enough evidence"),
+    "not_checked": ("gray", NOT_CHECKED),
 }
 VERDICT = {
     "supports": "Supports the claim",
@@ -168,6 +185,17 @@ STYLES = """<style>
     [class*="st-key-source_"] summary a{
         background:#E8E8E8;color:#BA0E06;border-radius:8px;text-decoration:none}
     [class*="st-key-source_"] summary a:hover{background:#E2E2E2}
+    .st-key-answer_text [data-testid="stMarkdownContainer"] a.groundmark-sentence{
+        display:inline;background:transparent;color:#1B1B1B;border-radius:0;
+        font:inherit;padding:0;white-space:normal}
+    [data-check-status]:is([data-check-status="supported"],[data-check-status="refuted"],
+        [data-check-status="conflicting"],[data-check-status="not_enough_evidence"]){
+        text-decoration:underline var(--check-style,solid) var(--check-color) 2px;
+        text-underline-offset:4px}
+    [data-check-status="supported"]{--check-color:#0060A0}
+    [data-check-status="refuted"]{--check-color:#BA1A1A}
+    [data-check-status="conflicting"]{--check-color:#FE7C69}
+    [data-check-status="not_enough_evidence"]{--check-color:#777777;--check-style:dotted}
     [data-testid="stExpander"] details{
         border:1px solid #C6C6C6;background:#F9F9F9;border-radius:12px}
     [data-testid="stExpander"] details[open] > summary{border-bottom-color:#C6C6C6}
@@ -321,52 +349,45 @@ def _render_notices(result: ResearchResult, numbers: dict[str, int]) -> None:
         st.warning(PROVIDER)
 
 
-def _render_claim(
-    key: str, row: ClaimResult, sources: dict[str, Source], numbers: dict[str, int]
+def _render_claim_evidence(
+    row: ClaimResult, sources: dict[str, Source], numbers: dict[str, int]
 ) -> None:
-    color, label = STATUS[row.status]
-    title = f":{color}-badge[{label}] {_escape(row.claim.text)}"
-    with st.expander(title, key=key):
-        if row.reason:
-            st.caption(_escape(_plain(row.reason, numbers)))
-        if not row.pairs:
-            st.caption("No source was checked for this claim.")
-        pairs = sorted(row.pairs, key=lambda pair: numbers.get(pair.source_id, len(numbers) + 1))
-        for number, pair in enumerate(pairs):
-            if number:
-                st.divider()
-            chip = _chip(pair.source_id, sources, numbers)
-            if pair.execution_status == "invalid_reference":
-                said = {"supports": "supports", "refutes": "refutes"}.get(pair.raw_verdict)
-                st.markdown(f"{chip} **Verdict not counted**")
-                st.markdown(_escape(_plain(pair.reason, numbers)))
-                problem = (
-                    "named no evidence"
-                    if pair.reference_integrity == "missing"
-                    else "pointed to evidence it wasn't shown"
-                )
-                st.caption(
-                    (
-                        f"The checker said this source {said} the claim but"
-                        if said
-                        else "The checker"
-                    )
-                    + f" {problem}, so the verdict doesn't count."
-                )
-                continue
-            if pair.execution_status != "ok":
-                st.markdown(f"{chip} **Not checked**")
-                detail = UNCHECKED.get(pair.execution_status, pair.execution_status)
-                if pair.reason:
-                    detail += f" Detail: {pair.reason}"
-                st.caption(_escape(detail))
-                continue
-            st.markdown(f"{chip} **{VERDICT[pair.verdict]}**")
-            if pair.evidence_quote:
-                st.markdown(f"> {_escape(pair.evidence_quote)}")
+    if row.reason:
+        st.caption(_escape(_plain(row.reason, numbers)))
+    if not row.pairs:
+        st.caption("No source was checked for this claim.")
+    pairs = sorted(row.pairs, key=lambda pair: numbers.get(pair.source_id, len(numbers) + 1))
+    for number, pair in enumerate(pairs):
+        if number:
+            st.divider()
+        chip = _chip(pair.source_id, sources, numbers)
+        if pair.execution_status == "invalid_reference":
+            said = {"supports": "supports", "refutes": "refutes"}.get(pair.raw_verdict)
+            st.markdown(f"{chip} **Verdict not counted**")
             st.markdown(_escape(_plain(pair.reason, numbers)))
-            if not pair.cited:
-                st.caption("Not cited for this claim. Checked because its page was read.")
+            problem = (
+                "named no evidence"
+                if pair.reference_integrity == "missing"
+                else "pointed to evidence it wasn't shown"
+            )
+            st.caption(
+                (f"The checker said this source {said} the claim but" if said else "The checker")
+                + f" {problem}, so the verdict doesn't count."
+            )
+            continue
+        if pair.execution_status != "ok":
+            st.markdown(f"{chip} **{NOT_CHECKED}**")
+            detail = UNCHECKED.get(pair.execution_status, pair.execution_status)
+            if pair.reason:
+                detail += f" Detail: {pair.reason}"
+            st.caption(_escape(detail))
+            continue
+        st.markdown(f"{chip} **{VERDICT[pair.verdict]}**")
+        if pair.evidence_quote:
+            st.markdown(f"> {_escape(pair.evidence_quote)}")
+        st.markdown(_escape(_plain(pair.reason, numbers)))
+        if not pair.cited:
+            st.caption("Not cited for this claim. Checked because its page was read.")
 
 
 def _render_source(key: str, number: int, source: Source, status: str, page_read: bool) -> None:
@@ -383,42 +404,131 @@ def _render_source(key: str, number: int, source: Source, status: str, page_read
         st.markdown(_link("Open page ↗", None, source.url))
 
 
+def _sentence_anchor(run_id: str, index: int) -> str:
+    return f"check-{run_id}-{index}"
+
+
+def _sentence_html(sentence: Sentence, anchor: str) -> str:
+    text = html_escape(sentence.text)
+    if not sentence.claim_ids:
+        return f'<span title="{html_escape(OWN_KNOWLEDGE)}">{text}</span>'
+    title = html_escape(STATUS[sentence.status][1])
+    return (
+        f'<a class="groundmark-sentence" href="#{html_escape(anchor)}" '
+        f'data-check-status="{sentence.status}" title="{title}">{text}</a>'
+    )
+
+
+def _source_chip_html(source: Source, number: int) -> str:
+    if not canonical_url(source.url):
+        return str(number)
+    return (
+        f'<a href="{html_escape(source.url)}" title="{html_escape(source.title)}" '
+        f'target="_blank" rel="noopener noreferrer">{number}</a>'
+    )
+
+
+def _render_answer(
+    result: ResearchResult, sources: dict[str, Source], numbers: dict[str, int]
+) -> None:
+    with st.container(key="answer_text"):
+        if not result.sentences:
+            st.markdown(_cited(result.summary, sources, numbers))
+            return
+        claims = {row.claim.claim_id: row for row in result.claims}
+        supported_only = result.trace.answer_mode == "supported_only"
+        index = 0
+        for paragraph in sentence_paragraphs(result.sentences):
+            fragments = []
+            for sentence in paragraph:
+                index += 1
+                label = _sentence_html(sentence, _sentence_anchor(result.trace.run_id, index))
+                chips = [
+                    _source_chip_html(sources[source_id], numbers[source_id])
+                    for source_id in sentence_sources(
+                        sentence, claims, supported_only=supported_only
+                    )
+                    if source_id in sources
+                ]
+                fragments.append(" ".join([label, *chips]))
+            st.markdown(f"<p>{' '.join(fragments)}</p>", unsafe_allow_html=True)
+
+
+def _render_claims(
+    result: ResearchResult, sources: dict[str, Source], numbers: dict[str, int]
+) -> None:
+    run_id = result.trace.run_id
+    if not result.sentences:
+        for index, row in enumerate(result.claims, 1):
+            color, label = STATUS[row.status]
+            title = f":{color}-badge[{label}] {_escape(row.claim.text)}"
+            with st.expander(title, key=f"claim_{run_id}_{index}"):
+                _render_claim_evidence(row, sources, numbers)
+        return
+    claims = {row.claim.claim_id: row for row in result.claims}
+    for index, sentence in enumerate(result.sentences, 1):
+        if not sentence.claim_ids:
+            continue
+        anchor = html_escape(_sentence_anchor(run_id, index))
+        st.html(f'<span id="{anchor}"></span>')
+        color, label = STATUS[sentence.status]
+        title = f":{color}-badge[{label}] {_escape(sentence.text)}"
+        with st.expander(title, key=f"claim_{run_id}_{index}"):
+            for number, claim_id in enumerate(sentence.claim_ids):
+                if number:
+                    st.divider()
+                row = claims.get(claim_id)
+                if row is None:
+                    st.caption(f":gray-badge[{NOT_CHECKED}] No source was checked for this claim.")
+                    continue
+                color, label = STATUS[row.status]
+                st.markdown(f":{color}-badge[{label}] {_escape(row.claim.text)}")
+                _render_claim_evidence(row, sources, numbers)
+
+
 def _render_result(result: ResearchResult) -> None:
     sources = {source.source_id: source for source in result.sources}
     numbers = _numbers(result)
     trace = result.trace
     st.subheader("Answer", anchor=False, help=ANSWER_HELP[trace.answer_mode])
     if result.summary:
-        with st.container(key="answer_text"):
-            st.markdown(_cited(result.summary, sources, numbers))
-    supported = sum(row.status == "supported" for row in result.claims)
-    stats = []
-    if result.claims:
+        _render_answer(result, sources, numbers)
+    sentences_with_claims = [sentence for sentence in result.sentences if sentence.claim_ids]
+    statuses = {sentence.status for sentence in result.sentences}
+    stats = [NO_CHECKS]
+    if statuses & {"supported", "refuted", "conflicting", "not_enough_evidence"}:
+        supported = sum(sentence.status == "supported" for sentence in result.sentences)
+        stats = [f"{supported} of {_plural(len(result.sentences), 'sentence')} supported"]
+    elif not result.sentences and result.claims:
+        supported = sum(row.status == "supported" for row in result.claims)
+        stats = []
         stats.append(f"{supported} of {_plural(len(result.claims), 'claim')} supported")
-    elif result.summary:
-        stats.append("No claims checked")
     stats.append(f"{trace.total_latency_ms / 1000:.1f} s")
     answered = bool(result.summary)
     if not answered:
         _render_notices(result, numbers)
     with st.container(key="answer_stats"):
         st.caption(" · ".join(stats))
+        legend = [
+            f'<span data-check-status="{status}">{html_escape(label)}</span>'
+            for status, (_, label) in STATUS.items()
+            if status in statuses and status != "not_checked"
+        ]
+        if statuses & {"own_knowledge", "not_checked"}:
+            legend.append(html_escape(NO_UNDERLINE))
+        if legend:
+            st.caption(" · ".join(legend), unsafe_allow_html=True)
     if answered:
-        contradicted = any(row.status in {"refuted", "conflicting"} for row in result.claims)
+        if not result.sentences:
+            statuses = {row.status for row in result.claims}
+        contradicted = bool(statuses & {"refuted", "conflicting"})
         if trace.answer_mode == "synthesized" and contradicted:
             st.warning(CONTRADICTED)
         _render_notices(result, numbers)
 
-    if result.claims:
-        st.subheader(
-            "Claims",
-            anchor=False,
-            help=(
-                "Short facts the model took from its sources, each checked against the source pages."
-            ),
-        )
-        for index, row in enumerate(result.claims):
-            _render_claim(f"claim_{trace.run_id}_{index}", row, sources, numbers)
+    if sentences_with_claims or (not result.sentences and result.claims):
+        st.subheader("Claims", anchor=False, help=CLAIMS_HELP)
+        _render_claims(result, sources, numbers)
 
     if result.conflicts:
         st.subheader("Conflicts", anchor=False, help=CONFLICTS_HELP[trace.answer_mode])

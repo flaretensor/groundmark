@@ -16,6 +16,8 @@ from groundmark.models import (
     PairJudgments,
     PairVerification,
     ReferenceIntegrity,
+    Sentence,
+    SentenceStatus,
     Source,
 )
 from groundmark.providers import ProviderFailure
@@ -168,11 +170,52 @@ def aggregate(claim: Claim, pairs: list[PairVerification]) -> ClaimResult:
         completion = "complete" if len(accepted) == len(pairs) else "partial"
     return ClaimResult(
         claim=claim,
-        status=CLAIM_STANCE_ORDER[support + 2 * contradiction],
+        status=CLAIM_STANCE_ORDER[support + 2 * contradiction] if accepted else "not_checked",
         pairs=pairs,
         verification_status=completion,
         reason="" if claim.source_ids else "no valid citation",
     )
+
+
+def sentence_status(claim_ids: list[str], claims: dict[str, ClaimResult]) -> SentenceStatus:
+    if not claim_ids:
+        return "own_knowledge"
+    statuses = {
+        row.status if (row := claims.get(claim_id)) is not None else "not_checked"
+        for claim_id in claim_ids
+    }
+    for status in ("refuted", "conflicting", "not_enough_evidence", "not_checked"):
+        if status in statuses:
+            return status
+    return "supported"
+
+
+def sentence_sources(
+    sentence: Sentence, claims: dict[str, ClaimResult], *, supported_only: bool
+) -> list[str]:
+    source_ids = []
+    for claim_id in sentence.claim_ids:
+        row = claims.get(claim_id)
+        if row is None:
+            continue
+        if supported_only:
+            source_ids.extend(
+                pair.source_id
+                for pair in row.pairs
+                if pair.execution_status == "ok" and pair.verdict == "supports"
+            )
+        else:
+            source_ids.extend(row.claim.source_ids)
+    return list(dict.fromkeys(source_ids))
+
+
+def sentence_paragraphs(sentences: list[Sentence]) -> list[list[Sentence]]:
+    paragraphs: list[list[Sentence]] = []
+    for sentence in sentences:
+        if not paragraphs or sentence.starts_paragraph:
+            paragraphs.append([])
+        paragraphs[-1].append(sentence)
+    return paragraphs
 
 
 class NebiusVerifier:

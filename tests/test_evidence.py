@@ -28,7 +28,7 @@ def test_model_selects_extraction_before_writing_and_checking(settings):
         Synthesis=[
             synthesis(
                 {"claim_id": "C1", "text": "The plant opened in 2024.", "source_ids": ["S1"]},
-                summary="The plant opened in 2024 [S1].",
+                text="The plant opened in 2024 [S1].",
             )
         ],
         PairJudgments=[pair_judgments(judgment("C1", "supports", ["U3"], "Gives the date."))],
@@ -94,7 +94,7 @@ def test_fetch_batches_citations_and_keeps_failures_distinct(settings, oversized
         Synthesis=[
             synthesis(
                 {"claim_id": "C1", "text": "Opened in 2024.", "source_ids": ["S1", "S2"]},
-                summary="The plant opened in 2024.",
+                text="The plant opened in 2024.",
             )
         ],
         PairJudgments=[

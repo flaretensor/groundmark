@@ -5,7 +5,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from groundmark.sources import clean_text
 
 PairVerdict = Literal["supports", "refutes", "not_enough_info"]
-ClaimStatus = Literal["supported", "refuted", "not_enough_evidence", "conflicting"]
+ClaimStatus = Literal["supported", "refuted", "not_enough_evidence", "conflicting", "not_checked"]
+SentenceStatus = Literal[ClaimStatus, "own_knowledge"]
 QuoteMatch = Literal["exact", "normalized", "missing", "not_applicable"]
 ExecutionStatus = Literal[
     "ok",
@@ -113,12 +114,21 @@ class ConflictResult(BaseModel):
     origin: Literal["verification", "synthesis"] = "verification"
 
 
-class Synthesis(StrictOutput):
-    summary: str
+class SynthesisSentence(StrictOutput):
+    text: str
+    starts_paragraph: bool
     claims: list[Claim]
+
+
+class Synthesis(StrictOutput):
+    sentences: list[SynthesisSentence]
     insufficient_evidence: bool
     missing_information: list[str]
     conflicts: list[Conflict]
+
+    @property
+    def claims(self) -> list[Claim]:
+        return [claim for sentence in self.sentences for claim in sentence.claims]
 
 
 class PairJudgment(StrictOutput):
@@ -240,6 +250,13 @@ class ResearchTrace(BaseModel):
     spans: list[SpanRecord] = Field(default_factory=list)
 
 
+class Sentence(BaseModel):
+    text: str
+    starts_paragraph: bool
+    claim_ids: list[str]
+    status: SentenceStatus
+
+
 class ResearchResult(BaseModel):
     question: str
     summary: str
@@ -247,6 +264,7 @@ class ResearchResult(BaseModel):
     insufficient_evidence: bool
     missing_information: list[str]
     claims: list[ClaimResult]
+    sentences: list[Sentence] = Field(default_factory=list)
     conflicts: list[ConflictResult]
     sources: list[Source]
     trace: ResearchTrace

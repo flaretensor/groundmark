@@ -39,9 +39,9 @@ QUESTION = FramesQuestion(
 )
 
 
-def plant_synthesis(summary):
+def plant_synthesis(text):
     claim = {"claim_id": "C1", "text": "The plant opened in 2024.", "source_ids": ["S1"]}
-    return synthesis(claim, summary=summary)
+    return synthesis(claim, text=text)
 
 
 class Embedder:

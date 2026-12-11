@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 from groundmark.analytics import report
 from groundmark.config import MAX_QUESTION_CHARS, Settings
-from groundmark.models import ResearchResult
+from groundmark.models import ClaimResult, ResearchResult
 from groundmark.research import Options, ResearchFailure, ResearchRunner
 from groundmark.sources import private_json
 
@@ -29,9 +29,27 @@ def _ask_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--json", action="store_true")
 
 
+def _write_claim(row: ClaimResult, sources: dict[str, str], indent: str = "") -> None:
+    print(f"{indent}{row.claim.claim_id} {row.status}  {row.claim.text}")
+    if row.reason:
+        print(f"{indent}  {row.reason}")
+    for pair in row.pairs:
+        label = pair.verdict if pair.execution_status == "ok" else pair.execution_status
+        print(f"{indent}  [{pair.source_id}] {label}  {sources[pair.source_id]}")
+        if pair.evidence_quote:
+            print(f'{indent}    "{pair.evidence_quote}"')
+
+
 def _write_text(result: ResearchResult) -> None:
     if result.summary:
         print(result.summary)
+    sources = {source.source_id: source.url for source in result.sources}
+    claims = {row.claim.claim_id: row for row in result.claims}
+    for index, sentence in enumerate(result.sentences, 1):
+        print(f"Sentence {index} {sentence.status}: {sentence.text}")
+        for claim_id in sentence.claim_ids:
+            if claim_id in claims:
+                _write_claim(claims[claim_id], sources, "  ")
     if result.insufficient_evidence:
         print("The retrieved sources don't fully answer this question.")
     for item in result.missing_information:
@@ -39,16 +57,9 @@ def _write_text(result: ResearchResult) -> None:
     for conflict in result.conflicts:
         references = " ".join(f"[{source_id}]" for source_id in conflict.source_ids)
         print(f"Sources disagree: {conflict.description} {references}".rstrip())
-    sources = {source.source_id: source.url for source in result.sources}
-    for row in result.claims:
-        print(f"{row.claim.claim_id} {row.status}  {row.claim.text}")
-        if row.reason:
-            print(f"  {row.reason}")
-        for pair in row.pairs:
-            label = pair.verdict if pair.execution_status == "ok" else pair.execution_status
-            print(f"  [{pair.source_id}] {label}  {sources[pair.source_id]}")
-            if pair.evidence_quote:
-                print(f'    "{pair.evidence_quote}"')
+    if not result.sentences:
+        for row in result.claims:
+            _write_claim(row, sources)
     trace = result.trace
     print(
         f"Run {trace.run_id}  {trace.stop_reason} · {len(trace.rounds)} search(es) · "

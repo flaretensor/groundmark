@@ -90,6 +90,7 @@ RUN_SCHEMA = pa.schema(
         ),
         ("action_trajectory", pa.string()),
         ("raw_tavily_artifact", pa.string()),
+        ("sentence_statuses", pa.list_(pa.string())),
     ]
 )
 CLAIM_SCHEMA = pa.schema(
@@ -102,6 +103,7 @@ CLAIM_SCHEMA = pa.schema(
         ("claim_text", pa.string()),
         ("verification_status", pa.string()),
         ("pair_verdicts", pa.list_(pa.struct(PAIR_FIELDS))),
+        ("sentence_index", pa.int32()),
     ]
 )
 
@@ -215,6 +217,12 @@ def append_result(
             [step.model_dump(mode="json") for step in trace.trajectory]
         ),
         "raw_tavily_artifact": "raw_tavily.json",
+        "sentence_statuses": [sentence.status for sentence in result.sentences],
+    }
+    sentence_indices = {
+        claim_id: index
+        for index, sentence in enumerate(result.sentences, 1)
+        for claim_id in sentence.claim_ids
     }
     claims = [
         {
@@ -224,6 +232,7 @@ def append_result(
             "verification_status": row.verification_status,
             "claim_text": row.claim.text,
             "pair_verdicts": [pair_receipt(pair) for pair in row.pairs],
+            "sentence_index": sentence_indices.get(row.claim.claim_id),
         }
         for row in result.claims
     ]
