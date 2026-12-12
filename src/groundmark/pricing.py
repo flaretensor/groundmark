@@ -1,10 +1,10 @@
 from dataclasses import dataclass
 
 MODEL = "nvidia/Nemotron-3.5-Super-VL"
-JUDGE_MODEL = "MiniMaxAI/MiniMax-M3.1-Flash"
-LEGACY_JUDGE_MODEL = "openai/gpt-oss-120b"
+GPT_OSS_JUDGE_MODEL = "openai/gpt-oss-120b"
+JUDGE_MODEL = GPT_OSS_JUDGE_MODEL
 EMBEDDING_MODEL = "Qwen/Qwen3-Embedding-8B"
-CATALOG_RETRIEVED = "2026-11-20"
+CATALOG_RETRIEVED = "2026-12-12"
 CATALOG_URL = "https://tokenfactory.nebius.com/api/public/models_info"
 NANOS_PER_DOLLAR = 1_000_000_000
 
@@ -30,12 +30,12 @@ JUDGE_CANDIDATES = (
     "zai-org/GLM-5.3-Flash",
     "MiniMaxAI/MiniMax-M3.1-Flash",
 )
-JUDGE_MODELS = (LEGACY_JUDGE_MODEL, *JUDGE_CANDIDATES)
+JUDGE_MODELS = (GPT_OSS_JUDGE_MODEL, *JUDGE_CANDIDATES)
 COMPLETION_MODELS = (MODEL, *JUDGE_MODELS)
 
 PRICES = {
     MODEL: Price(input=300, cached=60, output=900),
-    LEGACY_JUDGE_MODEL: Price(input=150, cached=150, output=600),
+    GPT_OSS_JUDGE_MODEL: Price(input=150, cached=100, output=600),
     "google/gemma-3-27b-it": Price(input=100, cached=40, output=300),
     "Qwen/Qwen3-30B-A3B-Instruct-2507": Price(input=100, cached=100, output=300),
     "zai-org/GLM-5.3-Flash": Price(input=150, cached=30, output=500),

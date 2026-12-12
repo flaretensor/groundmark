@@ -25,7 +25,6 @@ from groundmark.eval.runner import Question, flags_for
 from groundmark.eval.splits import FRAMES_DEV, FRAMES_TEST_POOL, frames_split
 from groundmark.evidence import RERANKER_MODEL, RERANKER_REVISION
 from groundmark.models import TokenUsage
-from groundmark.pricing import LEGACY_JUDGE_MODEL
 from groundmark.providers import EmbeddingResponse, ExtractionResponse
 from groundmark.research import ResearchRunner
 
@@ -229,7 +228,7 @@ def test_arms_run_independently_resume_and_grade(settings, tmp_path):
     assert summary["correct_rate_by_reasoning_type"]["Temporal reasoning"]["n"] == 1
     assert summary["judge_models"] == [settings.judge_model]
     other = AnswerJudge(
-        settings.model_copy(update={"judge_model": LEGACY_JUDGE_MODEL}),
+        settings.model_copy(update={"judge_model": "MiniMaxAI/MiniMax-M3.1-Flash"}),
         Credentials("", ""),
         ledger,
         ScriptedLLM(Grade=[{"grade": "A"}] * 5),
