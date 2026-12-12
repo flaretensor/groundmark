@@ -1,4 +1,5 @@
 import json
+from contextlib import asynccontextmanager
 from threading import Lock
 
 from fastapi import FastAPI, HTTPException, Request
@@ -9,6 +10,7 @@ from pydantic import Field, field_validator
 
 from groundmark.client import RunError, start_events
 from groundmark.config import MAX_QUESTION_CHARS
+from groundmark.evidence import load_cross_encoder
 from groundmark.metrics import RunMetrics
 from groundmark.models import Progress, ResearchResult
 from groundmark.research import Options, ResearchFailure, ResearchRunner
@@ -40,10 +42,18 @@ def _sse(events):
 
 
 def create_app(runner: ResearchRunner | None = None) -> FastAPI:
-    app = FastAPI(title="Groundmark")
+    runner = runner or ResearchRunner()
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        settings = getattr(runner, "settings", None)
+        if settings is not None and settings.reranker == "cross-encoder":
+            load_cross_encoder()
+        yield
+
+    app = FastAPI(title="Groundmark", lifespan=lifespan)
     active = Lock()
     metrics = RunMetrics()
-    runner = runner or ResearchRunner()
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request: Request, error: RequestValidationError):
