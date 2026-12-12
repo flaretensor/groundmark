@@ -43,7 +43,7 @@ def interval(values: np.ndarray) -> dict:
     }
 
 
-def checker_metrics(rows: list[dict], ternary: bool, resamples: int = 2000) -> dict:
+def _checker_samples(rows: list[dict], ternary: bool, resamples: int) -> tuple[dict, dict]:
     native = np.array([NATIVE_LABELS.index(row["native_gold"]) for row in rows])
     gold = np.array([GOLD[row["native_gold"]] for row in rows])
     prediction = np.array([row["prediction"] for row in rows])
@@ -52,13 +52,19 @@ def checker_metrics(rows: list[dict], ternary: bool, resamples: int = 2000) -> d
     group_keys = np.array([row["group"] for row in rows])
     groups, group_index = np.unique(group_keys, return_inverse=True)
     weights = group_weights(len(groups), resamples)
-    result = {"rows": len(rows), "groups": len(groups), "metrics": {}}
+    result = {"rows": len(rows), "groups": len(groups)}
+    samples = {}
+    prediction_labels = NLI_LABELS
+    if any(prediction == len(NLI_LABELS)):
+        prediction_labels = (*NLI_LABELS, "not_checked")
+        result["prediction_order"] = prediction_labels
+    width = len(prediction_labels)
 
     def aggregate(flags):
         return weights @ np.bincount(group_index, weights=flags, minlength=len(groups))
 
     def record(key, values):
-        result["metrics"][key] = interval(values)
+        samples[key] = values
 
     tp = aggregate(is_support & support_predicted)
     pos_gold = aggregate(is_support)
@@ -91,7 +97,10 @@ def checker_metrics(rows: list[dict], ternary: bool, resamples: int = 2000) -> d
         record("roc_auc", np.trapezoid(tpr, fpr, axis=1))
         record("pr_auc", np.trapezoid(precision, tpr, axis=1))
 
-    native_matrix = np.bincount(3 * native + prediction, minlength=21).reshape(7, 3)
+    native_shape = (len(NATIVE_LABELS), width)
+    native_matrix = np.bincount(
+        width * native + prediction, minlength=len(NATIVE_LABELS) * width
+    ).reshape(native_shape)
     result.update(
         class_order=NLI_LABELS,
         native_label_order=NATIVE_LABELS,
@@ -105,7 +114,9 @@ def checker_metrics(rows: list[dict], ternary: bool, resamples: int = 2000) -> d
         )
 
     if ternary:
-        confusion = np.bincount(3 * gold + prediction, minlength=9).reshape(3, 3)
+        confusion = np.bincount(
+            width * gold + prediction, minlength=len(NLI_LABELS) * width
+        ).reshape(len(NLI_LABELS), width)
         result["confusion_matrix"] = confusion.tolist()
         f1s = []
         for index, label in enumerate(NLI_LABELS):
@@ -123,4 +134,31 @@ def checker_metrics(rows: list[dict], ternary: bool, resamples: int = 2000) -> d
             ratio(aggregate(non_refutes & (prediction == 1)), aggregate(non_refutes), zero=np.nan),
         )
         record("macro_f1", np.mean(f1s, axis=0))
+    return result, samples
+
+
+def checker_metrics(rows: list[dict], ternary: bool, resamples: int = 2000) -> dict:
+    result, samples = _checker_samples(rows, ternary, resamples)
+    result["metrics"] = {name: interval(values) for name, values in samples.items()}
     return result
+
+
+def paired_checker_differences(
+    current: list[dict], reference: list[dict], *, ternary: bool, resamples: int
+) -> dict:
+    keys = ("row_id", "group", "native_gold", "is_gold")
+    if any(
+        any(row[key] != baseline[key] for key in keys)
+        for row, baseline in zip(current, reference, strict=True)
+    ):
+        raise ValueError("Paired checker rows differ in identity, group or gold label")
+    result, values = _checker_samples(current, ternary, resamples)
+    _, baseline = _checker_samples(reference, ternary, resamples)
+    names = ("support_precision", "support_recall", "support_f1", "false_support_rate")
+    if ternary:
+        names += ("refutes_recall", "macro_f1")
+    return {
+        "rows": result["rows"],
+        "groups": result["groups"],
+        "metrics": {name: interval(values[name] - baseline[name]) for name in names},
+    }

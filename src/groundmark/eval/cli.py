@@ -25,6 +25,7 @@ def main(argv: list[str] | None = None) -> None:
     hosted = commands.add_parser("checker-hosted")
     hosted.add_argument("--live", action="store_true", required=True)
     hosted.add_argument("--local-receipts", nargs="+", required=True, type=Path)
+    hosted.add_argument("--archived-receipt", required=True, type=Path)
     hosted.add_argument("--mlflow-uri", default="")
     validate = commands.add_parser("judge-validate")
     validate.add_argument("--dataset", choices=("evouna",), required=True)
@@ -87,7 +88,10 @@ def main(argv: list[str] | None = None) -> None:
         from groundmark.eval.hosted_checker import run_hosted
 
         try:
-            print(json.dumps(run_hosted(args.local_receipts, args.mlflow_uri)))
+            result = run_hosted(args.local_receipts, args.archived_receipt, args.mlflow_uri)
+            print(json.dumps(result))
+            if result["stop_reason"] != "finished":
+                raise SystemExit(1)
         except (ValueError, OSError) as error:
             parser.exit(1, f"{error}\n")
     elif args.command.startswith("frames-"):
