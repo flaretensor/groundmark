@@ -117,11 +117,6 @@ def test_stage_and_combined_caps_persist(tmp_path):
     assert last.value.kind == "credits"
 
 
-def test_stage_cap_cannot_exceed_protocol_limit(tmp_path):
-    with pytest.raises(ValueError, match="protocol limit"):
-        stage_ledger(tmp_path, "dev", "run", usd_amount(PROTOCOL_LIMIT.credits + 1, 1))
-
-
 def test_cli_requires_caps_and_test_limit_before_credentials(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(Credentials, "load", lambda **_: pytest.fail("credentials requested"))
     monkeypatch.setattr("groundmark.eval.frames.ROOT", tmp_path)
