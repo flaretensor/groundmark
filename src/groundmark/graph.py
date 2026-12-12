@@ -12,7 +12,7 @@ from langgraph.runtime import Runtime
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from groundmark.budget import BudgetRefused
-from groundmark.evidence import Reranker, prepare_verification
+from groundmark.evidence import Reranker, check_claims, verification_sources
 from groundmark.evidence_units import SourceRevision
 from groundmark.models import (
     Action,
@@ -583,21 +583,13 @@ def verify(state: State, context: GraphContext) -> State:
         return {}
     output = Synthesis.model_validate(state["synthesis"])
     selected_ids = set(state.get("synthesis_sources", []))
-    cited = {source_id for claim in output.claims for source_id in claim.source_ids}
     read = [source for source in _get_sources(state) if source.source_id in selected_ids]
-    sources = [
-        source
-        for source in read
-        if source.source_id in cited or source.canonical_url in context.revisions
-    ]
+    sources = verification_sources(read, output.claims, context)
     notes = list(state.get("notes", []))
     if output.claims and (unchecked := len(read) - len(sources)):
         plural = "source was" if unchecked == 1 else "sources were"
         notes.append(f"{unchecked} uncited {plural} not checked because no page was fetched")
-    evidence = prepare_verification(output.claims, sources, context, notes)
-    pairs = context.verifier.verify(
-        output.claims, sources, state["question"], context.today, evidence=evidence
-    )
+    checked = check_claims(output.claims, sources, state["question"], context, notes)
     return {
         "notes": notes,
         "extracted_source_ids": list(
@@ -606,7 +598,7 @@ def verify(state: State, context: GraphContext) -> State:
                     *state.get("extracted_source_ids", []),
                     *(
                         source_id
-                        for source_id, selected in evidence.items()
+                        for source_id, selected in checked.evidence.items()
                         if selected.exposed_unit_ids
                     ),
                 ]
@@ -614,7 +606,7 @@ def verify(state: State, context: GraphContext) -> State:
         ),
         "claims": [
             aggregate(
-                claim, [pair for pair in pairs if pair.claim_id == claim.claim_id]
+                claim, [pair for pair in checked.pairs if pair.claim_id == claim.claim_id]
             ).model_dump(mode="json")
             for claim in output.claims
         ],

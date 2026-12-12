@@ -58,6 +58,17 @@ def main(argv: list[str] | None = None) -> None:
                 action="store_true",
                 help="grade answers again when the judge identity changes",
             )
+    frames_check_help = (
+        "Check the claims of a stored FRAMES evaluation again, using only the pages each run read"
+    )
+    frames_check = commands.add_parser(
+        "frames-check", help=frames_check_help, description=frames_check_help
+    )
+    frames_check.add_argument("--stage", choices=STAGES, required=True)
+    frames_check.add_argument("--evaluation", required=True)
+    frames_check.add_argument("--name", required=True)
+    frames_check.add_argument("--live", action="store_true", required=True)
+    frames_check.add_argument("--cap-usd", type=Decimal, required=True)
     frames_report = commands.add_parser("frames-report")
     frames_report.add_argument("--stage", choices=STAGES, required=True)
     frames_report.add_argument("--evaluation")
@@ -94,6 +105,15 @@ def main(argv: list[str] | None = None) -> None:
                 raise SystemExit(1)
         except (ValueError, OSError) as error:
             parser.exit(1, f"{error}\n")
+    elif args.command == "frames-check":
+        from groundmark.eval.frames_check import run_check
+
+        try:
+            stopped = run_check(args.stage, args.evaluation, args.name, args.cap_usd)
+        except (ValueError, OSError) as error:
+            parser.exit(1, f"{error}\n")
+        if stopped:
+            raise SystemExit(1)
     elif args.command.startswith("frames-"):
         try:
             _frames(args)

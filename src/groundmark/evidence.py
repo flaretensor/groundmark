@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass
 from functools import lru_cache
 from math import fsum, sqrt
+from time import perf_counter_ns
 from typing import TYPE_CHECKING, Protocol
 
 from groundmark.budget import BudgetRefused
@@ -14,7 +16,7 @@ from groundmark.evidence_units import (
     UnitWindow,
     unit_windows,
 )
-from groundmark.models import Claim, Source
+from groundmark.models import Claim, PairVerification, Source
 from groundmark.providers import ProviderFailure
 from groundmark.sources import canonical_url
 from groundmark.verification import VerificationEvidence
@@ -185,6 +187,47 @@ def prepare_verification(
             status = "budget_exhausted" if isinstance(error, BudgetRefused) else "provider_error"
             evidence[source.source_id] = VerificationEvidence(revision, [], status, error.kind)
     return evidence
+
+
+@dataclass
+class VerificationRun:
+    evidence: dict[str, VerificationEvidence]
+    pairs: list[PairVerification]
+    selection_ms: float
+    verifier_ms: float
+    wall_ms: float
+
+
+def verification_sources(
+    read: list[Source], claims: list[Claim], context: GraphContext
+) -> list[Source]:
+    cited = {source_id for claim in claims for source_id in claim.source_ids}
+    return [
+        source
+        for source in read
+        if source.source_id in cited or source.canonical_url in context.revisions
+    ]
+
+
+def check_claims(
+    claims: list[Claim],
+    sources: list[Source],
+    question: str,
+    context: GraphContext,
+    notes: list[str],
+) -> VerificationRun:
+    started = perf_counter_ns()
+    evidence = prepare_verification(claims, sources, context, notes)
+    selected = perf_counter_ns()
+    pairs = context.verifier.verify(claims, sources, question, context.today, evidence=evidence)
+    finished = perf_counter_ns()
+    return VerificationRun(
+        evidence,
+        pairs,
+        (selected - started) / 1e6,
+        (finished - selected) / 1e6,
+        (finished - started) / 1e6,
+    )
 
 
 def extract_evidence(
