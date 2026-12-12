@@ -6,7 +6,6 @@ from dotenv import dotenv_values
 from pydantic import AliasChoices, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from groundmark.nli import NLI_MODELS
 from groundmark.pricing import COMPLETION_MODELS, JUDGE_MODEL, MODEL
 
 MAX_QUESTION_CHARS = 1024
@@ -23,7 +22,6 @@ class Settings(BaseSettings):
 
     model: str = Field(MODEL, validation_alias="NEBIUS_MODEL")
     judge_model: str = JUDGE_MODEL
-    checker: Literal["nebius", "local-nli"] = "nebius"
     checker_model: str | None = None
     max_steps: Annotated[int, Field(ge=1)] = 6
     max_searches: Annotated[int, Field(ge=1)] = Field(
@@ -67,15 +65,13 @@ class Settings(BaseSettings):
     def known_models(self) -> "Settings":
         if self.model not in COMPLETION_MODELS or self.judge_model not in COMPLETION_MODELS:
             raise ValueError("Unregistered completion model")
-        candidates = NLI_MODELS if self.checker == "local-nli" else COMPLETION_MODELS
-        if self.resolved_checker_model not in candidates:
+        if self.resolved_checker_model not in COMPLETION_MODELS:
             raise ValueError("Unregistered checker model")
         return self
 
     @property
     def resolved_checker_model(self) -> str:
-        default = next(reversed(NLI_MODELS)) if self.checker == "local-nli" else self.model
-        return self.checker_model or default
+        return self.checker_model or self.model
 
     @property
     def ledger_path(self) -> Path:

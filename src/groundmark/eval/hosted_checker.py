@@ -306,7 +306,6 @@ def run_hosted(local_receipts: list[Path], mlflow_uri: str) -> dict:
         _env_file=None,
         NEBIUS_MODEL=MODEL,
         checker_model=MODEL,
-        checker="nebius",
         thinking_on_timeout=90,
     )
     ledger = SpendLedger(

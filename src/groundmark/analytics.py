@@ -16,7 +16,6 @@ import pyarrow.parquet as pq
 from groundmark.config import Settings
 from groundmark.evidence_units import SourceRevision
 from groundmark.models import PairVerification, ResearchResult
-from groundmark.nli import NLI_MODELS
 from groundmark.pricing import EMBEDDING_MODEL
 from groundmark.sources import private_json
 
@@ -153,8 +152,8 @@ def provenance(
         {
             "agent": settings.model,
             "checker": settings.resolved_checker_model,
-            "checker_type": settings.checker,
-            "checker_revision": NLI_MODELS.get(settings.resolved_checker_model),
+            "checker_type": "nebius",
+            "checker_revision": None,
             "embedding": EMBEDDING_MODEL,
             "judge": settings.judge_model,
             "reranker": settings.reranker,

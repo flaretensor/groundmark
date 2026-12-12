@@ -15,7 +15,6 @@ from groundmark.checkpoints import build_checkpointer
 from groundmark.config import Credentials, Settings
 from groundmark.evidence import extract_evidence
 from groundmark.graph import GraphContext, State, build_graph, finalize
-from groundmark.local_verifier import LocalNLIVerifier
 from groundmark.models import Progress, ResearchFailure, ResearchResult
 from groundmark.page_fetcher import PageFetcher
 from groundmark.providers import Embedder, LLMClient, NebiusClient, SearchClient, TavilySearchClient
@@ -62,9 +61,7 @@ class ResearchRunner:
         self.llm = llm
         self.search = search
         self.embedder = embedder
-        self.verifier_factory = verifier_factory or (
-            LocalNLIVerifier if self.settings.checker == "local-nli" else NebiusVerifier
-        )
+        self.verifier_factory = verifier_factory or NebiusVerifier
         self.extract_node = extract_node
         self.page_fetcher = page_fetcher
         self.ledger = ledger
